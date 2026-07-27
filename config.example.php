@@ -65,6 +65,26 @@ return [
     // 'worktree_dir' => '.worktrees',
 
     /*
+     * Directories a fresh worktree needs but git will not bring across, because
+     * the project ignores them outright. Laravel's defaults are below; without
+     * bootstrap/cache, composer install dies in its post-autoload-dump hook.
+     * Use an empty array for a project that needs none.
+     */
+    // 'writable_dirs' => [
+    //     'bootstrap/cache',
+    //     'storage/framework/cache/data',
+    //     'storage/framework/sessions',
+    //     'storage/framework/views',
+    //     'storage/logs',
+    // ],
+
+    /*
+     * Mode applied to those directories. Apache usually runs as its own
+     * account, so the checkout's owner alone is rarely enough.
+     */
+    // 'writable_mode' => '777',
+
+    /*
      * Where install.sh puts the privileged helper.
      */
     // 'helper_path' => '/usr/local/bin/worktree-apply',

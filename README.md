@@ -39,8 +39,8 @@ source build are auto-detected too, but have had less use — if something is of
 ## Install
 
 ```bash
-git clone https://github.com/AlpetGexha/laravel-worktree-menage.git
-cd laravel-worktree-menage
+git clone https://github.com/AlpetGexha/apache-worktree-manager.git
+cd apache-worktree-manager
 
 php bin/doctor.php          # check what it detected
 sudo ./install.sh           # one-time privileged setup
