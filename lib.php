@@ -619,14 +619,23 @@ function wm_worktree_command(string $branch, string $dir, bool $newBranch, array
 
     // Before composer: its post-autoload-dump hook runs artisan, which refuses
     // to start without bootstrap/cache.
+    //
+    // Run in a subshell from inside the worktree. Prefixing every path instead
+    // would repeat the worktree path ten times and wrap unreadably; the parens
+    // keep the caller's working directory untouched.
     if (($steps['dirs'] ?? false) && ($config['writable_dirs'] ?? []) !== []) {
-        $dirs = array_map(
-            static fn (string $dir): string => $relative.'/'.trim($dir, '/'),
+        $dirs = implode(' ', array_map(
+            static fn (string $dir): string => trim($dir, '/'),
             (array) $config['writable_dirs']
-        );
+        ));
 
-        $lines[] = 'mkdir -p '.implode(' ', $dirs);
-        $lines[] = sprintf('chmod -R %s %s', $config['writable_mode'], implode(' ', $dirs));
+        $lines[] = sprintf(
+            '(cd %s && mkdir -p %s && chmod -R %s %s)',
+            $relative,
+            $dirs,
+            $config['writable_mode'],
+            $dirs
+        );
     }
 
     if ($steps['env'] ?? false) {

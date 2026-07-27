@@ -219,7 +219,7 @@
   /* ---- Worktree command builder ---------------------------------------- */
   .maker {
     background: var(--surface); border: 1px solid var(--line);
-    border-radius: var(--radius); margin-top: .6rem;
+    border-radius: var(--radius); margin-bottom: 1rem;
   }
   .maker summary {
     cursor: pointer; padding: .8rem 1rem; font-weight: 550; font-size: .9rem;
@@ -260,7 +260,10 @@
   .opts code { font-family: var(--mono); font-size: .8rem; color: var(--ink); }
 
   .maker .cmd { align-items: flex-start; }
-  .maker .cmd code { white-space: pre; line-height: 1.6; }
+  .maker .cmd code {
+    white-space: pre-wrap; overflow-wrap: anywhere;
+    line-height: 1.6; overflow-x: visible;
+  }
 
   .footer {
     display: flex; justify-content: space-between; align-items: center;
@@ -328,21 +331,12 @@
 
   <div id="banners"></div>
 
-  <main class="services" id="services" aria-live="polite"></main>
-
-  <section class="bar-row">
-    <select id="newWorktree" aria-label="Worktree to add"></select>
-    <input id="newPort" type="number" aria-label="Port" style="width:6rem">
-    <button id="addBtn" class="primary">Add service</button>
-  </section>
-  <p class="hint" id="addHint"></p>
-
   <details class="maker" id="maker">
     <summary>Create a new worktree</summary>
     <div class="maker-body">
       <p class="hint" style="margin-top:0">
         This tool doesn't create worktrees — it builds the command so you can run it
-        yourself. Once the worktree exists it shows up above, ready for a port.
+        yourself. Once the worktree exists it appears in the list below, ready for a port.
       </p>
 
       <div class="field-row">
@@ -377,6 +371,16 @@
       <p class="hint" id="mkNote"></p>
     </div>
   </details>
+
+  <main class="services" id="services" aria-live="polite"></main>
+
+  <section class="bar-row">
+    <select id="newWorktree" aria-label="Worktree to add"></select>
+    <input id="newPort" type="number" aria-label="Port" style="width:6rem">
+    <button id="addBtn" class="primary">Add service</button>
+  </section>
+  <p class="hint" id="addHint"></p>
+
 
   <div class="footer">
     <span class="footer-note" id="pendingNote"></span>

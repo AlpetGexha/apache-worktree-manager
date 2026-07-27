@@ -422,9 +422,11 @@ check('adds the .env copy', fn () => assertContains(
 ));
 check('creates the writable directories', function () use ($mkCfg) {
     $cmd = wm_worktree_command('x', 'feat', true, ['dirs' => true], $mkCfg);
-    assertContains('mkdir -p .worktrees/feat/bootstrap/cache', $cmd);
-    assertContains('.worktrees/feat/storage/framework/cache/data', $cmd);
-    assertContains('chmod -R 777 .worktrees/feat/bootstrap/cache', $cmd);
+    assertContains('(cd .worktrees/feat && mkdir -p bootstrap/cache', $cmd);
+    assertContains('storage/framework/cache/data', $cmd);
+    assertContains('chmod -R 777 bootstrap/cache', $cmd);
+    // The subshell must close, or the rest of the chain runs in the worktree.
+    assertSame(substr_count($cmd, '('), substr_count($cmd, ')'));
 });
 check('creates directories before composer runs', function () use ($mkCfg) {
     // composer's post-autoload-dump hook runs artisan, which needs bootstrap/cache.
@@ -437,8 +439,8 @@ check('honours a custom writable_dirs list', function () {
         'writable_dirs' => ['var/cache'],
         'writable_mode' => '775',
     ]));
-    assertContains('mkdir -p .worktrees/feat/var/cache', $cmd);
-    assertContains('chmod -R 775 .worktrees/feat/var/cache', $cmd);
+    assertContains('(cd .worktrees/feat && mkdir -p var/cache', $cmd);
+    assertContains('chmod -R 775 var/cache', $cmd);
     assertSame(false, str_contains($cmd, 'bootstrap'));
 });
 check('skips the step when writable_dirs is empty', function () {
