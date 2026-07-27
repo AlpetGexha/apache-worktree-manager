@@ -3,18 +3,193 @@
 declare(strict_types=1);
 
 /**
- * Pure helpers for the worktree manager.
+ * Core helpers for the worktree manager.
  *
- * Nothing in this file performs privileged writes or restarts Apache; that is
- * the job of bin/worktree-apply. Functions here are kept side-effect free where
- * possible so tests.php can exercise them directly.
+ * Functions here are side-effect free wherever practical so tests.php can
+ * exercise them directly. Nothing in this file performs privileged writes or
+ * restarts Apache — that is the job of the installed helper, whose paths are
+ * baked in at install time rather than read from anything the app can write.
  */
 
-const APACHE_TARGET_CONF = '/opt/lampp/etc/extra/httpd-worktrees.conf';
-const APACHE_HTTPD_CONF = '/opt/lampp/etc/httpd.conf';
-const APPLY_HELPER = '/usr/local/bin/worktree-apply';
-const PORT_RANGE_START = 8081;
-const PORT_RANGE_END = 8199;
+/**
+ * Built-in defaults, before auto-detection, config.php and the environment.
+ *
+ * @return array<string, mixed>
+ */
+function wm_default_config(): array
+{
+    return [
+        'repo_root' => null,
+        'apachectl' => null,
+        'managed_conf' => null,
+        'main_conf' => null,
+        'backup_dir' => null,
+        'helper_path' => '/usr/local/bin/worktree-apply',
+        'port_start' => 8081,
+        'port_end' => 8199,
+        'docroot_suffix' => 'public',
+        'server_name_pattern' => 'worktree-%s.local',
+        'bind' => '0.0.0.0',
+        'port' => 9999,
+        'auth_token' => null,
+    ];
+}
+
+/**
+ * Well-known Apache layouts, most specific first.
+ *
+ * Each entry is [apachectl, main config, directory for the managed file].
+ *
+ * @return list<array{0: string, 1: string, 2: string}>
+ */
+function wm_apache_layouts(): array
+{
+    return [
+        ['/opt/lampp/bin/apachectl', '/opt/lampp/etc/httpd.conf', '/opt/lampp/etc/extra'],
+        ['/usr/sbin/apache2ctl', '/etc/apache2/apache2.conf', '/etc/apache2/conf-enabled'],
+        ['/usr/sbin/apachectl', '/etc/httpd/conf/httpd.conf', '/etc/httpd/conf.d'],
+        ['/usr/local/apache2/bin/apachectl', '/usr/local/apache2/conf/httpd.conf', '/usr/local/apache2/conf/extra'],
+    ];
+}
+
+/**
+ * Directories whose *.conf files Apache includes on its own, so the installer
+ * must not add a second Include directive for them.
+ *
+ * @return list<string>
+ */
+function wm_auto_included_dirs(): array
+{
+    return ['conf-enabled', 'conf.d', 'sites-enabled'];
+}
+
+/**
+ * Pick the Apache layout present on this machine.
+ *
+ * @return array{apachectl: string, main_conf: string, conf_dir: string}|null
+ */
+function wm_detect_apache(): ?array
+{
+    foreach (wm_apache_layouts() as [$apachectl, $mainConf, $confDir]) {
+        if (is_executable($apachectl) && is_dir($confDir)) {
+            return ['apachectl' => $apachectl, 'main_conf' => $mainConf, 'conf_dir' => $confDir];
+        }
+    }
+
+    return null;
+}
+
+/**
+ * Nearest enclosing git repository, walking up from a starting directory.
+ *
+ * $skip is ignored if found. The tool is often kept in its own repository
+ * inside the project it manages, and that inner repository has no worktrees —
+ * the interesting one is always further up.
+ */
+function wm_detect_repo_root(string $start, ?string $skip = null): ?string
+{
+    $dir = realpath($start) ?: $start;
+    $skip = $skip !== null ? (realpath($skip) ?: $skip) : null;
+
+    while ($dir !== '' && $dir !== '/') {
+        if ((is_dir($dir.'/.git') || is_file($dir.'/.git')) && $dir !== $skip) {
+            return $dir;
+        }
+        $dir = dirname($dir);
+    }
+
+    return null;
+}
+
+/**
+ * Resolve configuration once: defaults, then auto-detection, then config.php,
+ * then WM_-prefixed environment variables.
+ *
+ * @return array<string, mixed>
+ */
+function wm_config(?string $appDir = null): array
+{
+    static $cache = null;
+
+    if ($cache !== null && $appDir === null) {
+        return $cache;
+    }
+
+    $appDir ??= __DIR__;
+    $config = wm_default_config();
+
+    $apache = wm_detect_apache();
+    if ($apache !== null) {
+        $config['apachectl'] = $apache['apachectl'];
+        $config['main_conf'] = $apache['main_conf'];
+        $config['managed_conf'] = $apache['conf_dir'].'/httpd-worktrees.conf';
+        $config['backup_dir'] = $apache['conf_dir'].'/worktree-manager-backups';
+    }
+
+    $config['repo_root'] = wm_detect_repo_root($appDir, $appDir);
+
+    $file = $appDir.'/config.php';
+    if (is_file($file)) {
+        $overrides = require $file;
+        if (is_array($overrides)) {
+            $config = array_merge($config, array_filter(
+                $overrides,
+                static fn (mixed $v): bool => $v !== null
+            ));
+        }
+    }
+
+    foreach (array_keys(wm_default_config()) as $key) {
+        $env = getenv('WM_'.strtoupper($key));
+        if ($env !== false && $env !== '') {
+            $config[$key] = in_array($key, ['port_start', 'port_end', 'port'], true) ? (int) $env : $env;
+        }
+    }
+
+    $config['app_dir'] = $appDir;
+    $config['staged_conf'] = $appDir.'/generated/httpd-worktrees.conf';
+
+    if ($appDir === __DIR__) {
+        $cache = $config;
+    }
+
+    return $config;
+}
+
+/**
+ * Human-readable problems with the resolved configuration.
+ *
+ * @param  array<string, mixed>  $config
+ * @return list<string>
+ */
+function wm_config_problems(array $config): array
+{
+    $problems = [];
+
+    if ($config['repo_root'] === null) {
+        $problems[] = 'No git repository found. Set repo_root in config.php.';
+    } elseif (! is_dir($config['repo_root'].'/.git') && ! is_file($config['repo_root'].'/.git')) {
+        $problems[] = sprintf('repo_root is not a git repository: %s', $config['repo_root']);
+    }
+
+    if ($config['apachectl'] === null) {
+        $problems[] = 'Apache not found. Set apachectl, managed_conf and main_conf in config.php.';
+    } elseif (! is_executable($config['apachectl'])) {
+        $problems[] = sprintf('apachectl is not executable: %s', $config['apachectl']);
+    }
+
+    if ($config['managed_conf'] === null) {
+        $problems[] = 'No managed_conf path resolved. Set it in config.php.';
+    } elseif (! is_dir(dirname($config['managed_conf']))) {
+        $problems[] = sprintf('Directory for managed_conf does not exist: %s', dirname($config['managed_conf']));
+    }
+
+    if ($config['port_start'] > $config['port_end']) {
+        $problems[] = 'port_start is greater than port_end.';
+    }
+
+    return $problems;
+}
 
 /**
  * Turn a worktree name into a slug usable as an id, ServerName and log filename.
@@ -68,58 +243,95 @@ function wm_parse_worktrees(string $porcelain): array
 }
 
 /**
+ * True when a value is safe to place inside an Apache directive.
+ *
+ * The generated config is installed and loaded by root, so a newline or quote
+ * reaching it would let a caller inject arbitrary directives. Values are
+ * rejected at validation rather than escaped, because no legitimate worktree
+ * path or name needs these characters.
+ */
+function wm_is_safe_for_config(string $value): bool
+{
+    return preg_match('/[\x00-\x1f"\\\\]/', $value) !== 1;
+}
+
+/**
+ * Document root Apache serves for a worktree.
+ *
+ * @param  array<string, mixed>  $config
+ */
+function wm_docroot(string $path, array $config): string
+{
+    $path = rtrim($path, '/');
+    $suffix = trim((string) $config['docroot_suffix'], '/');
+
+    return $suffix === '' ? $path : $path.'/'.$suffix;
+}
+
+/**
  * Build the complete Apache config the app owns: Listen directives first, then
- * one VirtualHost per service. Regenerated in full on every apply.
+ * one VirtualHost per running service. Regenerated in full on every apply.
  *
  * Stopped services are omitted entirely — they keep their entry in services.json
  * so the port stays reserved and the service can be started again, but Apache
  * neither binds the port nor serves the vhost.
  *
  * @param  list<array{id: string, name: string, path: string, port: int, enabled?: bool}>  $services
+ * @param  array<string, mixed>  $config
  */
-function wm_generate_config(array $services): string
+function wm_generate_config(array $services, array $config): string
 {
     $out = "# Managed by worktree-manager. DO NOT EDIT BY HAND.\n";
     $out .= "# Regenerated in full on every apply; manual changes are lost.\n";
-    $out .= "# Listen directives live here too, so httpd.conf must not repeat them.\n\n";
+    $out .= "# Listen directives live here too, so the main config must not repeat them.\n\n";
 
     $stopped = array_values(array_filter(
         $services,
         static fn (array $s): bool => ($s['enabled'] ?? true) === false
     ));
 
-    $services = array_values(array_filter(
+    $running = array_values(array_filter(
         $services,
         static fn (array $s): bool => ($s['enabled'] ?? true) !== false
     ));
 
     foreach ($stopped as $service) {
-        $out .= sprintf("# %s is stopped (port %d reserved, not bound).\n", $service['name'], $service['port']);
+        $out .= sprintf(
+            "# %s is stopped (port %d reserved, not bound).\n",
+            wm_slug($service['name']),
+            $service['port']
+        );
     }
     if ($stopped !== []) {
         $out .= "\n";
     }
 
-    if ($services === []) {
+    if ($running === []) {
         return $out."# No running worktree services.\n";
     }
 
-    usort($services, static fn (array $a, array $b): int => $a['port'] <=> $b['port']);
+    usort($running, static fn (array $a, array $b): int => $a['port'] <=> $b['port']);
 
-    foreach ($services as $service) {
+    foreach ($running as $service) {
         $out .= 'Listen '.$service['port']."\n";
     }
     $out .= "\n";
 
-    foreach ($services as $service) {
-        $docRoot = rtrim($service['path'], '/').'/public';
-        $id = $service['id'];
+    foreach ($running as $service) {
+        // Defence in depth: validation rejects these, so reaching this is a bug.
+        if (! wm_is_safe_for_config($service['path'])) {
+            throw new RuntimeException('Refusing to write unsafe path into Apache config.');
+        }
 
-        $out .= sprintf("# %s -> port %d\n", $service['name'], $service['port']);
+        $docRoot = wm_docroot($service['path'], $config);
+        $id = wm_slug($service['id']);
+        $serverName = sprintf((string) $config['server_name_pattern'], $id);
+
+        $out .= sprintf("# %s -> port %d\n", $id, $service['port']);
         $out .= sprintf("<VirtualHost *:%d>\n", $service['port']);
         $out .= "    ServerAdmin webmaster@localhost\n";
         $out .= sprintf("    DocumentRoot \"%s\"\n", $docRoot);
-        $out .= sprintf("    ServerName worktree-%s.local\n", $id);
+        $out .= sprintf("    ServerName %s\n", $serverName);
         $out .= sprintf("    ErrorLog \"logs/worktree-%s-error_log\"\n", $id);
         $out .= sprintf("    CustomLog \"logs/worktree-%s-access_log\" common\n", $id);
         $out .= "\n";
@@ -135,36 +347,38 @@ function wm_generate_config(array $services): string
 }
 
 /**
- * Import services from an existing hand-written httpd-worktrees.conf so first
- * run does not lose the current setup.
+ * Import services from an existing config so first run adopts what is already
+ * being served instead of wiping it.
  *
- * @return list<array{id: string, name: string, path: string, port: int}>
+ * @param  array<string, mixed>  $config
+ * @return list<array{id: string, name: string, path: string, port: int, enabled: bool}>
  */
-function wm_import_config(string $conf): array
+function wm_import_config(string $conf, array $config): array
 {
     $services = [];
+    $suffix = trim((string) $config['docroot_suffix'], '/');
 
     if (! preg_match_all('/<VirtualHost\s+\*:(\d+)>(.*?)<\/VirtualHost>/s', $conf, $matches, PREG_SET_ORDER)) {
         return [];
     }
 
     foreach ($matches as $match) {
-        $port = (int) $match[1];
-        $body = $match[2];
-
-        if (! preg_match('/DocumentRoot\s+"?([^"\n]+)"?/', $body, $docMatch)) {
+        if (! preg_match('/DocumentRoot\s+"?([^"\n]+)"?/', $match[2], $docMatch)) {
             continue;
         }
 
         $path = rtrim(trim($docMatch[1]), '/');
-        $path = preg_replace('#/public$#', '', $path) ?? $path;
+        if ($suffix !== '') {
+            $path = preg_replace('#/'.preg_quote($suffix, '#').'$#', '', $path) ?? $path;
+        }
+
         $name = basename($path);
 
         $services[] = [
             'id' => wm_slug($name),
             'name' => $name,
             'path' => $path,
-            'port' => $port,
+            'port' => (int) $match[1],
             'enabled' => true,
         ];
     }
@@ -177,17 +391,17 @@ function wm_import_config(string $conf): array
  *
  * @param  list<array{port: int, ...}>  $services
  */
-function wm_next_free_port(array $services, int $start = PORT_RANGE_START): int
+function wm_next_free_port(array $services, int $start, int $end): int
 {
     $taken = array_column($services, 'port');
 
-    for ($port = $start; $port <= PORT_RANGE_END; $port++) {
+    for ($port = $start; $port <= $end; $port++) {
         if (! in_array($port, $taken, true)) {
             return $port;
         }
     }
 
-    throw new RuntimeException('No free port in range '.PORT_RANGE_START.'-'.PORT_RANGE_END);
+    throw new RuntimeException(sprintf('No free port in range %d-%d.', $start, $end));
 }
 
 /**
@@ -209,13 +423,19 @@ function wm_rewrite_app_url(string $env, string $url): string
 }
 
 /**
- * Validate one service against its siblings.
+ * Validate one service against its siblings and the set of real worktrees.
+ *
+ * $allowedPaths is the authority on which directories may be served. Restricting
+ * to paths git reports as worktrees is what stops a caller from pointing a
+ * DocumentRoot — or the .env rewrite — at an arbitrary directory.
  *
  * @param  array{id?: string, name?: string, path?: string, port?: int}  $service
  * @param  list<array{id: string, name: string, path: string, port: int}>  $others
+ * @param  array<string, mixed>  $config
+ * @param  list<string>  $allowedPaths
  * @return list<string> Human-readable errors; empty means valid.
  */
-function wm_validate(array $service, array $others): array
+function wm_validate(array $service, array $others, array $config, array $allowedPaths): array
 {
     $errors = [];
 
@@ -227,8 +447,8 @@ function wm_validate(array $service, array $others): array
     }
 
     $port = (int) ($service['port'] ?? 0);
-    if ($port < PORT_RANGE_START || $port > PORT_RANGE_END) {
-        $errors[] = sprintf('Port must be between %d and %d.', PORT_RANGE_START, PORT_RANGE_END);
+    if ($port < $config['port_start'] || $port > $config['port_end']) {
+        $errors[] = sprintf('Port must be between %d and %d.', $config['port_start'], $config['port_end']);
     }
 
     foreach ($others as $other) {
@@ -243,10 +463,35 @@ function wm_validate(array $service, array $others): array
     $path = rtrim(trim((string) ($service['path'] ?? '')), '/');
     if ($path === '') {
         $errors[] = 'Path is required.';
-    } elseif (! is_dir($path)) {
+
+        return $errors;
+    }
+
+    if (! wm_is_safe_for_config($path) || ! wm_is_safe_for_config($name)) {
+        $errors[] = 'Name and path cannot contain quotes, backslashes or control characters.';
+
+        return $errors;
+    }
+
+    $real = realpath($path);
+    if ($real === false) {
         $errors[] = sprintf('Path does not exist: %s', $path);
-    } elseif (! is_dir($path.'/public')) {
-        $errors[] = sprintf('No public/ directory inside %s — this does not look like a Laravel root.', $path);
+
+        return $errors;
+    }
+
+    if (! in_array($real, array_map(
+        static fn (string $p): string => realpath($p) ?: $p,
+        $allowedPaths
+    ), true)) {
+        $errors[] = 'That path is not a worktree of this repository. Only worktrees git knows about can be served.';
+
+        return $errors;
+    }
+
+    $docroot = wm_docroot($real, $config);
+    if (! is_dir($docroot)) {
+        $errors[] = sprintf('No %s/ directory inside %s.', $config['docroot_suffix'], $real);
     }
 
     return $errors;
@@ -254,9 +499,6 @@ function wm_validate(array $service, array $others): array
 
 /**
  * True when something is already listening on the port.
- *
- * Used to catch a port claimed by a process outside Apache. Callers must skip
- * this check for ports our own services already serve.
  */
 function wm_port_in_use(int $port, string $host = '127.0.0.1', float $timeout = 0.3): bool
 {
@@ -272,7 +514,7 @@ function wm_port_in_use(int $port, string $host = '127.0.0.1', float $timeout = 
 }
 
 /**
- * True when the live managed config binds this port.
+ * True when the given config text binds this port.
  *
  * A port can answer for two very different reasons: an unrelated process took
  * it, or Apache is still serving a config we have edited but not applied yet.
@@ -290,7 +532,7 @@ function wm_detect_host_ip(): string
 {
     $output = @shell_exec('ip -4 -o addr show scope global 2>/dev/null') ?? '';
 
-    foreach (explode("\n", $output) as $line) {
+    foreach (explode("\n", (string) $output) as $line) {
         if (preg_match('/^\d+:\s+(\S+)\s+inet\s+(\d+\.\d+\.\d+\.\d+)/', $line, $match)) {
             if (str_starts_with($match[1], 'tailscale') || str_starts_with($match[1], 'docker')) {
                 continue;

@@ -1,0 +1,66 @@
+<?php
+
+declare(strict_types=1);
+
+/**
+ * Local configuration overrides.
+ *
+ * Copy to config.php and change only the keys you need — anything you leave out
+ * is auto-detected. config.php is gitignored, so your machine's paths never end
+ * up in the repository.
+ *
+ *     cp config.example.php config.php
+ *
+ * Every key can also be set as an environment variable using the WM_ prefix,
+ * e.g. WM_PORT_START=9000. Precedence, lowest to highest:
+ *
+ *     built-in defaults  ->  auto-detection  ->  config.php  ->  environment
+ *
+ * Run `php bin/doctor.php` to see what the resolved configuration looks like.
+ */
+
+return [
+
+    /*
+     * The git repository whose worktrees are managed. Defaults to the first
+     * repository found by walking up from this directory, so the usual case of
+     * dropping the tool inside your project needs no setting at all.
+     */
+    // 'repo_root' => '/var/www/my-project',
+
+    /*
+     * Apache. All four are detected together by probing the well-known layouts
+     * for XAMPP, Debian/Ubuntu, RHEL/Fedora and a source build. Set them only
+     * if your Apache lives somewhere unusual.
+     *
+     * managed_conf is the file this tool owns and rewrites in full. Never point
+     * it at a config you maintain by hand.
+     */
+    // 'apachectl'    => '/usr/sbin/apache2ctl',
+    // 'managed_conf' => '/etc/apache2/conf-enabled/httpd-worktrees.conf',
+    // 'main_conf'    => '/etc/apache2/apache2.conf',
+    // 'backup_dir'   => '/var/backups/worktree-manager',
+
+    /*
+     * Port range offered to new services. Every port in it appears on the rail.
+     */
+    // 'port_start' => 8081,
+    // 'port_end'   => 8199,
+
+    /*
+     * Subdirectory of a worktree that Apache serves. 'public' suits Laravel and
+     * Symfony; use 'web' for Drupal, or '' to serve the worktree root itself.
+     */
+    // 'docroot_suffix' => 'public',
+
+    /*
+     * ServerName for each vhost. %s is replaced with the service slug.
+     */
+    // 'server_name_pattern' => 'worktree-%s.local',
+
+    /*
+     * Where install.sh puts the privileged helper.
+     */
+    // 'helper_path' => '/usr/local/bin/worktree-apply',
+
+];

@@ -330,8 +330,30 @@ function toast(text, kind = 'err') {
 }
 
 /* ---- API -------------------------------------------------------------- */
+// Optional shared secret. Taken from ?token= on first load, then remembered so
+// the URL can be cleaned up. Sent as a header on every request.
+const token = (() => {
+  const fromUrl = new URLSearchParams(location.search).get('token');
+  if (fromUrl) {
+    try { sessionStorage.setItem('wm_token', fromUrl); } catch { /* private mode */ }
+    history.replaceState(null, '', location.pathname);
+    return fromUrl;
+  }
+  try { return sessionStorage.getItem('wm_token') || ''; } catch { return ''; }
+})();
+
 async function api(path, options = {}) {
-  const res = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...options });
+  const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
+  if (token) headers['X-WM-Token'] = token;
+
+  let res;
+  try {
+    res = await fetch(path, { ...options, headers });
+  } catch {
+    toast('Cannot reach the manager. Is it still running?');
+    return null;
+  }
+
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     (data.errors || [data.output || `Request failed (${res.status})`]).forEach((e) => toast(e));
@@ -372,12 +394,21 @@ function renderBanners(v) {
   const host = $('banners');
   host.innerHTML = '';
 
+  if (v.problems && v.problems.length > 0) {
+    host.append(banner(
+      'warn',
+      v.problems.length === 1 ? 'Configuration problem' : `${v.problems.length} configuration problems`,
+      `${v.problems.join(' ')} Copy config.example.php to config.php to set these.`,
+      'php bin/doctor.php'
+    ));
+  }
+
   if (!v.helper_installed) {
     host.append(banner(
       'warn',
       'Apply needs one-time setup',
       'The helper that writes the Apache config and restarts the server is not installed yet. Run this once, then reload the page.',
-      `sudo ${v.app_dir}/install.sh`
+      v.install_command
     ));
   }
 

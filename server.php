@@ -3,23 +3,23 @@
 declare(strict_types=1);
 
 /**
- * Front controller for `php -S 0.0.0.0:9999 server.php`.
+ * Front controller for `php -S <bind>:<port> server.php`.
  *
- * Serves index.html and a small JSON API over services.json. All privileged
- * work is delegated to bin/worktree-apply via a single sudo call.
+ * Serves index.html and a JSON API over services.json. All privileged work is
+ * delegated to the installed helper via a single sudo call; this process never
+ * needs root.
  */
 
 require __DIR__.'/lib.php';
 
-const APP_DIR = __DIR__;
+$config = wm_config(__DIR__);
+
 const STATE_FILE = __DIR__.'/services.json';
-const STAGED_CONF = __DIR__.'/generated/httpd-worktrees.conf';
-const REPO_ROOT = '/opt/lampp/htdocs/enginepro';
 
 /**
- * @return array{host_ip: string, services: list<array{id: string, name: string, path: string, port: int}>}
+ * @return array{host_ip: string, services: list<array<string, mixed>>}
  */
-function wm_load_state(): array
+function wm_load_state(array $config): array
 {
     if (is_file(STATE_FILE)) {
         $decoded = json_decode((string) file_get_contents(STATE_FILE), true);
@@ -33,8 +33,8 @@ function wm_load_state(): array
     }
 
     // First run: adopt whatever is already configured in Apache.
-    $existing = is_readable(APACHE_TARGET_CONF)
-        ? wm_import_config((string) file_get_contents(APACHE_TARGET_CONF))
+    $existing = ($config['managed_conf'] !== null && is_readable($config['managed_conf']))
+        ? wm_import_config((string) file_get_contents($config['managed_conf']), $config)
         : [];
 
     $state = ['host_ip' => wm_detect_host_ip(), 'services' => $existing];
@@ -55,25 +55,35 @@ function wm_json(array $payload, int $status = 200): never
 {
     http_response_code($status);
     header('Content-Type: application/json');
+    header('X-Content-Type-Options: nosniff');
     echo json_encode($payload, JSON_UNESCAPED_SLASHES);
     exit;
 }
 
 /**
- * @return array<string, string> Worktree path => branch, from the live repo.
+ * Worktrees of the configured repository, excluding the main checkout.
+ *
+ * This is also the allowlist of servable paths: a directory that git does not
+ * report as a worktree can never become a DocumentRoot or receive an .env write.
+ *
+ * @return array<string, string> Path => branch.
  */
-function wm_git_worktrees(): array
+function wm_git_worktrees(array $config): array
 {
+    if ($config['repo_root'] === null) {
+        return [];
+    }
+
     $output = (string) @shell_exec(
-        'git -C '.escapeshellarg(REPO_ROOT).' worktree list --porcelain 2>/dev/null'
+        'git -C '.escapeshellarg((string) $config['repo_root']).' worktree list --porcelain 2>/dev/null'
     );
 
     $map = [];
     foreach (wm_parse_worktrees($output) as $worktree) {
         $path = rtrim($worktree['path'], '/');
 
-        // The main checkout is served on port 80 by the primary vhost, not here.
-        if ($path === REPO_ROOT) {
+        // The main checkout is served by its own vhost, not by this tool.
+        if (realpath($path) === realpath((string) $config['repo_root'])) {
             continue;
         }
 
@@ -86,9 +96,9 @@ function wm_git_worktrees(): array
 /**
  * Everything the UI needs in one payload.
  */
-function wm_build_view(array $state): array
+function wm_build_view(array $state, array $config): array
 {
-    $gitWorktrees = wm_git_worktrees();
+    $gitWorktrees = wm_git_worktrees($config);
     $configured = [];
     $view = [];
 
@@ -101,7 +111,6 @@ function wm_build_view(array $state): array
         $service['url'] = sprintf('http://%s:%d', $state['host_ip'], $service['port']);
         $service['live'] = wm_port_in_use($service['port']);
         $service['orphaned'] = ! is_dir($path);
-        $service['is_worktree'] = isset($gitWorktrees[$path]);
 
         $view[] = $service;
     }
@@ -117,34 +126,33 @@ function wm_build_view(array $state): array
         'host_ip' => $state['host_ip'],
         'services' => $view,
         'available' => $available,
-        'next_port' => wm_next_free_port($state['services']),
-        'pending' => wm_has_pending_changes($state),
-        'helper_installed' => is_executable(APPLY_HELPER),
-        'app_dir' => APP_DIR,
-        'rail' => wm_build_rail($view),
+        'next_port' => wm_next_free_port($state['services'], (int) $config['port_start'], (int) $config['port_end']),
+        'pending' => wm_has_pending_changes($state, $config),
+        'helper_installed' => is_executable((string) $config['helper_path']),
+        'install_command' => 'sudo '.$config['app_dir'].'/install.sh',
+        'problems' => wm_config_problems($config),
+        'rail' => wm_build_rail($view, $config),
     ];
 }
 
 /**
  * State of each port in the visible slice of the range, for the port rail.
  *
- * Shows every allocated port plus a few free ones after the highest, so there is
- * always somewhere to click to add a service.
- *
  * @return list<array{port: int, state: string, name: string|null}>
  */
-function wm_build_rail(array $services): array
+function wm_build_rail(array $services, array $config): array
 {
     $byPort = [];
     foreach ($services as $service) {
         $byPort[$service['port']] = $service;
     }
 
-    $highest = $byPort === [] ? PORT_RANGE_START - 1 : max(array_keys($byPort));
-    $last = min(PORT_RANGE_END, max($highest + 4, PORT_RANGE_START + 7));
+    $start = (int) $config['port_start'];
+    $highest = $byPort === [] ? $start - 1 : max(array_keys($byPort));
+    $last = min((int) $config['port_end'], max($highest + 4, $start + 7));
 
     $rail = [];
-    for ($port = PORT_RANGE_START; $port <= $last; $port++) {
+    for ($port = $start; $port <= $last; $port++) {
         $service = $byPort[$port] ?? null;
 
         $rail[] = [
@@ -164,10 +172,12 @@ function wm_build_rail(array $services): array
 /**
  * True when the generated config differs from what Apache is currently serving.
  */
-function wm_has_pending_changes(array $state): bool
+function wm_has_pending_changes(array $state, array $config): bool
 {
-    $generated = wm_generate_config($state['services']);
-    $live = is_readable(APACHE_TARGET_CONF) ? (string) file_get_contents(APACHE_TARGET_CONF) : '';
+    $generated = wm_generate_config($state['services'], $config);
+    $live = ($config['managed_conf'] !== null && is_readable($config['managed_conf']))
+        ? (string) file_get_contents($config['managed_conf'])
+        : '';
 
     return trim($generated) !== trim($live);
 }
@@ -175,7 +185,8 @@ function wm_has_pending_changes(array $state): bool
 /**
  * Sync APP_URL in a worktree's .env to match its configured port.
  *
- * Missing .env is not an error — not every worktree has one yet.
+ * The caller must have validated the path against the worktree allowlist first.
+ * Missing .env is not an error — not every worktree has one.
  */
 function wm_sync_env(string $path, string $url): ?string
 {
@@ -186,11 +197,10 @@ function wm_sync_env(string $path, string $url): ?string
     }
 
     if (! is_writable($envFile)) {
-        return sprintf('.env is not writable: %s', $envFile);
+        return sprintf('.env is not writable, so APP_URL still points at the old port: %s', $envFile);
     }
 
-    $updated = wm_rewrite_app_url((string) file_get_contents($envFile), $url);
-    file_put_contents($envFile, $updated);
+    file_put_contents($envFile, wm_rewrite_app_url((string) file_get_contents($envFile), $url));
 
     return null;
 }
@@ -198,15 +208,13 @@ function wm_sync_env(string $path, string $url): ?string
 /**
  * True when a listening port is bound by Apache under a config we manage.
  *
- * Both Apache files are checked: before install.sh runs, worktree Listen lines
- * still live in httpd.conf; afterwards they live in the managed file. Without
- * this, stopping a service and starting it again before applying looks like an
- * external conflict, because Apache is still serving the previous config.
+ * Both files are checked: before install.sh runs, worktree Listen lines may
+ * still live in the main config; afterwards they live in the managed file.
  */
-function wm_port_is_ours(int $port): bool
+function wm_port_is_ours(int $port, array $config): bool
 {
-    foreach ([APACHE_TARGET_CONF, APACHE_HTTPD_CONF] as $file) {
-        if (! is_readable($file)) {
+    foreach ([$config['managed_conf'], $config['main_conf']] as $file) {
+        if ($file === null || ! is_readable($file)) {
             continue;
         }
 
@@ -219,11 +227,11 @@ function wm_port_is_ours(int $port): bool
 }
 
 /** @return array{0: int, 1: string} exit code, combined output */
-function wm_run_apply(): array
+function wm_run_apply(array $config): array
 {
     $output = [];
     $exitCode = 0;
-    exec('sudo -n '.escapeshellarg(APPLY_HELPER).' 2>&1', $output, $exitCode);
+    exec('sudo -n '.escapeshellarg((string) $config['helper_path']).' 2>&1', $output, $exitCode);
 
     return [$exitCode, implode("\n", $output)];
 }
@@ -235,9 +243,24 @@ function wm_run_apply(): array
 $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 
+// Optional shared-secret auth. Off unless auth_token is configured; see README.
+if ($config['auth_token'] !== null && $config['auth_token'] !== '') {
+    $supplied = $_SERVER['HTTP_X_WM_TOKEN'] ?? ($_GET['token'] ?? '');
+
+    if (! hash_equals((string) $config['auth_token'], (string) $supplied)) {
+        if (str_starts_with($path, '/api/')) {
+            wm_json(['errors' => ['Wrong or missing token.']], 401);
+        }
+
+        http_response_code(401);
+        header('Content-Type: text/plain');
+        exit("Unauthorized.\n\nOpen this page with ?token=YOUR_TOKEN appended to the URL.\n");
+    }
+}
+
 if ($path === '/' || $path === '/index.html') {
     header('Content-Type: text/html; charset=utf-8');
-    readfile(APP_DIR.'/index.html');
+    readfile(__DIR__.'/index.html');
     exit;
 }
 
@@ -246,12 +269,13 @@ if (! str_starts_with($path, '/api/')) {
     exit;
 }
 
-$state = wm_load_state();
+$state = wm_load_state($config);
 $input = json_decode((string) file_get_contents('php://input'), true) ?: [];
+$allowedPaths = array_keys(wm_git_worktrees($config));
 
 switch (true) {
     case $path === '/api/state' && $method === 'GET':
-        wm_json(wm_build_view($state));
+        wm_json(wm_build_view($state, $config));
 
         // no break
 
@@ -264,7 +288,7 @@ switch (true) {
 
         $state['host_ip'] = $ip;
         wm_save_state($state);
-        wm_json(wm_build_view($state));
+        wm_json(wm_build_view($state, $config));
 
         // no break
 
@@ -275,9 +299,9 @@ switch (true) {
             'port' => (int) ($input['port'] ?? 0),
         ];
 
-        $errors = wm_validate($service, $state['services']);
+        $errors = wm_validate($service, $state['services'], $config, $allowedPaths);
 
-        if ($errors === [] && wm_port_in_use($service['port']) && ! wm_port_is_ours($service['port'])) {
+        if ($errors === [] && wm_port_in_use($service['port']) && ! wm_port_is_ours($service['port'], $config)) {
             $errors[] = sprintf('Port %d is already in use by another process.', $service['port']);
         }
 
@@ -291,16 +315,14 @@ switch (true) {
         wm_save_state($state);
 
         $warning = wm_sync_env($service['path'], sprintf('http://%s:%d', $state['host_ip'], $service['port']));
-        wm_json(['view' => wm_build_view($state), 'warning' => $warning]);
+        wm_json(['view' => wm_build_view($state, $config), 'warning' => $warning]);
 
         // no break
 
     case preg_match('#^/api/services/([a-z0-9-]+)$#', $path, $match) === 1 && $method === 'PUT':
-        $id = $match[1];
         $index = null;
-
         foreach ($state['services'] as $i => $existing) {
-            if ($existing['id'] === $id) {
+            if ($existing['id'] === $match[1]) {
                 $index = $i;
             }
         }
@@ -311,7 +333,7 @@ switch (true) {
 
         $original = $state['services'][$index];
         $service = [
-            'id' => $id,
+            'id' => $match[1],
             'name' => $original['name'],
             'path' => rtrim(trim((string) ($input['path'] ?? $original['path'])), '/'),
             'port' => (int) ($input['port'] ?? $original['port']),
@@ -320,16 +342,15 @@ switch (true) {
 
         $others = array_values(array_filter(
             $state['services'],
-            static fn (array $s): bool => $s['id'] !== $id
+            static fn (array $s): bool => $s['id'] !== $match[1]
         ));
 
-        $errors = wm_validate($service, $others);
+        $errors = wm_validate($service, $others, $config, $allowedPaths);
 
-        // A port we already serve will answer; only flag ports we do not own.
         if ($errors === []
             && $service['port'] !== $original['port']
             && wm_port_in_use($service['port'])
-            && ! wm_port_is_ours($service['port'])) {
+            && ! wm_port_is_ours($service['port'], $config)) {
             $errors[] = sprintf('Port %d is already in use by another process.', $service['port']);
         }
 
@@ -341,7 +362,7 @@ switch (true) {
         wm_save_state($state);
 
         $warning = wm_sync_env($service['path'], sprintf('http://%s:%d', $state['host_ip'], $service['port']));
-        wm_json(['view' => wm_build_view($state), 'warning' => $warning]);
+        wm_json(['view' => wm_build_view($state, $config), 'warning' => $warning]);
 
         // no break
 
@@ -358,7 +379,9 @@ switch (true) {
 
             // Starting re-binds the port; refuse only if something outside our
             // own config took it while the service was stopped.
-            if ($starting && wm_port_in_use($existing['port']) && ! wm_port_is_ours($existing['port'])) {
+            if ($starting
+                && wm_port_in_use($existing['port'])
+                && ! wm_port_is_ours($existing['port'], $config)) {
                 wm_json(['errors' => [
                     sprintf('Port %d is in use by another process. Free it or change the port first.', $existing['port']),
                 ]], 422);
@@ -372,7 +395,7 @@ switch (true) {
         }
 
         wm_save_state($state);
-        wm_json(['view' => wm_build_view($state)]);
+        wm_json(['view' => wm_build_view($state, $config)]);
 
         // no break
 
@@ -382,31 +405,38 @@ switch (true) {
             static fn (array $s): bool => $s['id'] !== $match[1]
         ));
         wm_save_state($state);
-        wm_json(['view' => wm_build_view($state)]);
+        wm_json(['view' => wm_build_view($state, $config)]);
 
         // no break
 
     case $path === '/api/apply' && $method === 'POST':
-        if (! is_executable(APPLY_HELPER)) {
+        $problems = wm_config_problems($config);
+        if ($problems !== []) {
+            wm_json(['ok' => false, 'output' => "Configuration problems:\n\n - ".implode("\n - ", $problems)], 500);
+        }
+
+        if (! is_executable((string) $config['helper_path'])) {
             wm_json([
                 'ok' => false,
-                'output' => "Helper not installed.\n\nRun once:\n  sudo ".APP_DIR."/install.sh",
+                'output' => "Helper not installed.\n\nRun once:\n  sudo ".$config['app_dir']."/install.sh",
             ], 500);
         }
 
-        file_put_contents(STAGED_CONF, wm_generate_config($state['services']));
-        [$exitCode, $output] = wm_run_apply();
+        @mkdir(dirname((string) $config['staged_conf']), 0755, true);
+        file_put_contents((string) $config['staged_conf'], wm_generate_config($state['services'], $config));
+
+        [$exitCode, $output] = wm_run_apply($config);
 
         wm_json([
             'ok' => $exitCode === 0,
             'output' => $output !== '' ? $output : 'No output from helper.',
-            'view' => wm_build_view($state),
+            'view' => wm_build_view($state, $config),
         ], $exitCode === 0 ? 200 : 500);
 
         // no break
 
     case $path === '/api/preview' && $method === 'GET':
-        wm_json(['config' => wm_generate_config($state['services'])]);
+        wm_json(['config' => wm_generate_config($state['services'], $config)]);
 
         // no break
 

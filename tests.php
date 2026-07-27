@@ -3,16 +3,26 @@
 declare(strict_types=1);
 
 /**
- * Assertions over lib.php. Run: php tests.php
+ * Assertions over lib.php.
  *
- * This tool lives outside the Laravel app, so it does not use the project's
- * Pest suite.
+ *     php tests.php
+ *
+ * No framework: this tool has no dependencies and the test suite should not add
+ * any. Exits non-zero on failure so CI can use it directly.
  */
 
 require __DIR__.'/lib.php';
 
 $passed = 0;
 $failed = 0;
+$group = '';
+
+function group(string $name): void
+{
+    global $group;
+    $group = $name;
+    echo "\n$name\n";
+}
 
 function check(string $label, callable $test): void
 {
@@ -32,7 +42,7 @@ function assertSame(mixed $expected, mixed $actual, string $note = ''): void
 {
     if ($expected !== $actual) {
         throw new RuntimeException(sprintf(
-            "%sexpected %s, got %s",
+            '%sexpected %s, got %s',
             $note !== '' ? $note.': ' : '',
             var_export($expected, true),
             var_export($actual, true)
@@ -47,23 +57,49 @@ function assertContains(string $needle, string $haystack): void
     }
 }
 
-echo "wm_slug\n";
+function assertThrows(callable $fn): void
+{
+    try {
+        $fn();
+    } catch (Throwable) {
+        return;
+    }
+
+    throw new RuntimeException('expected an exception, none thrown');
+}
+
+/** Config stub so tests never depend on the host's Apache layout. */
+function testConfig(array $overrides = []): array
+{
+    return array_merge(wm_default_config(), [
+        'port_start' => 8081,
+        'port_end' => 8199,
+        'docroot_suffix' => 'public',
+        'server_name_pattern' => 'worktree-%s.local',
+    ], $overrides);
+}
+
+$cfg = testConfig();
+
+// ---------------------------------------------------------------------------
+
+group('wm_slug');
 check('lowercases and hyphenates', fn () => assertSame('kfc-contract-and-shift', wm_slug('KFC-Contract-and-shift')));
 check('collapses runs of separators', fn () => assertSame('a-b', wm_slug('a___///b')));
 check('trims leading and trailing hyphens', fn () => assertSame('feature-x', wm_slug('--feature/x--')));
 check('returns empty for symbol-only input', fn () => assertSame('', wm_slug('///')));
 
-echo "\nwm_parse_worktrees\n";
+group('wm_parse_worktrees');
 $porcelain = <<<'TXT'
-worktree /opt/lampp/htdocs/enginepro
+worktree /repo
 HEAD 65854faf
 branch refs/heads/develop
 
-worktree /opt/lampp/htdocs/enginepro/.worktrees/AI-Assistent
+worktree /repo/.worktrees/feature
 HEAD 48a1ff9e
-branch refs/heads/AI-Assistent
+branch refs/heads/feature
 
-worktree /opt/lampp/htdocs/enginepro/.worktrees/loose
+worktree /repo/.worktrees/loose
 HEAD abc1234
 detached
 
@@ -71,54 +107,83 @@ TXT;
 $parsed = wm_parse_worktrees($porcelain);
 check('finds every worktree', fn () => assertSame(3, count($parsed)));
 check('strips refs/heads/ from branch', fn () => assertSame('develop', $parsed[0]['branch']));
-check('derives name from path', fn () => assertSame('AI-Assistent', $parsed[1]['name']));
+check('derives name from path', fn () => assertSame('feature', $parsed[1]['name']));
 check('marks detached heads', fn () => assertSame('(detached)', $parsed[2]['branch']));
 check('handles empty input', fn () => assertSame([], wm_parse_worktrees('')));
-check('handles missing trailing blank line', function () {
+check('handles a missing trailing blank line', function () {
     $result = wm_parse_worktrees("worktree /a\nbranch refs/heads/main");
     assertSame(1, count($result));
     assertSame('main', $result[0]['branch']);
 });
 
-echo "\nwm_generate_config\n";
+group('wm_is_safe_for_config');
+check('accepts an ordinary path', fn () => assertSame(true, wm_is_safe_for_config('/var/www/my-app')));
+check('rejects a double quote', fn () => assertSame(false, wm_is_safe_for_config('/var/"www')));
+check('rejects a backslash', fn () => assertSame(false, wm_is_safe_for_config('/var\\www')));
+check('rejects a newline', fn () => assertSame(false, wm_is_safe_for_config("/var/www\nListen 22")));
+check('rejects a null byte', fn () => assertSame(false, wm_is_safe_for_config("/var/www\0")));
+
+group('wm_docroot');
+check('appends the suffix', fn () => assertSame('/srv/app/public', wm_docroot('/srv/app', $cfg)));
+check('does not double a trailing slash', fn () => assertSame('/srv/app/public', wm_docroot('/srv/app/', $cfg)));
+check('serves the root when suffix is empty', fn () => assertSame(
+    '/srv/app',
+    wm_docroot('/srv/app/', testConfig(['docroot_suffix' => '']))
+));
+check('honours a custom suffix', fn () => assertSame(
+    '/srv/app/web',
+    wm_docroot('/srv/app', testConfig(['docroot_suffix' => 'web']))
+));
+
+group('wm_generate_config');
 $services = [
     ['id' => 'beta', 'name' => 'Beta', 'path' => '/srv/beta', 'port' => 8090],
     ['id' => 'alpha', 'name' => 'Alpha', 'path' => '/srv/alpha/', 'port' => 8081],
 ];
-$config = wm_generate_config($services);
+$config = wm_generate_config($services, $cfg);
 check('emits a Listen line per service', function () use ($config) {
     assertContains("Listen 8081\n", $config);
     assertContains("Listen 8090\n", $config);
 });
 check('puts all Listen lines before the first VirtualHost', function () use ($config) {
-    $lastListen = strrpos($config, 'Listen ');
-    $firstVhost = strpos($config, '<VirtualHost');
-    assertSame(true, $lastListen < $firstVhost);
+    assertSame(true, strrpos($config, 'Listen ') < strpos($config, '<VirtualHost'));
 });
-check('appends /public to DocumentRoot', fn () => assertContains('DocumentRoot "/srv/alpha/public"', $config));
-check('does not double the slash on trailing-slash paths', function () use ($config) {
-    assertSame(false, str_contains($config, '//public'));
-});
-check('derives ServerName from id', fn () => assertContains('ServerName worktree-alpha.local', $config));
-check('derives log names from id', fn () => assertContains('logs/worktree-beta-error_log', $config));
+check('appends the docroot suffix', fn () => assertContains('DocumentRoot "/srv/alpha/public"', $config));
+check('does not double the slash on trailing-slash paths', fn () => assertSame(false, str_contains($config, '//public')));
+check('applies the ServerName pattern', fn () => assertContains('ServerName worktree-alpha.local', $config));
+check('honours a custom ServerName pattern', fn () => assertContains(
+    'ServerName alpha.test',
+    wm_generate_config($services, testConfig(['server_name_pattern' => '%s.test']))
+));
 check('sorts services by port', function () use ($config) {
     assertSame(true, strpos($config, '<VirtualHost *:8081>') < strpos($config, '<VirtualHost *:8090>'));
 });
 check('produces balanced VirtualHost blocks', function () use ($config) {
     assertSame(substr_count($config, '<VirtualHost'), substr_count($config, '</VirtualHost>'));
 });
-check('handles an empty service list without emitting Listen', function () {
-    $empty = wm_generate_config([]);
+check('emits no Listen for an empty list', function () use ($cfg) {
+    $empty = wm_generate_config([], $cfg);
     assertSame(0, preg_match('/^Listen \d+/m', $empty));
     assertContains('No running worktree services', $empty);
 });
+check('refuses to write an unsafe path', fn () => assertThrows(fn () => wm_generate_config(
+    [['id' => 'x', 'name' => 'X', 'path' => "/srv/x\"\nListen 22", 'port' => 8081]],
+    $cfg
+)));
+check('slugs the name used in comments so it cannot inject', function () use ($cfg) {
+    $out = wm_generate_config(
+        [['id' => 'x', 'name' => "X\nListen 22", 'path' => '/srv/x', 'port' => 8081, 'enabled' => false]],
+        $cfg
+    );
+    assertSame(0, preg_match('/^Listen 22/m', $out));
+});
 
-echo "\nwm_generate_config — stopped services\n";
+group('wm_generate_config — stopped services');
 $mixed = [
     ['id' => 'up', 'name' => 'Up', 'path' => '/srv/up', 'port' => 8081, 'enabled' => true],
     ['id' => 'down', 'name' => 'Down', 'path' => '/srv/down', 'port' => 8082, 'enabled' => false],
 ];
-$mixedConfig = wm_generate_config($mixed);
+$mixedConfig = wm_generate_config($mixed, $cfg);
 check('omits the Listen line for a stopped service', function () use ($mixedConfig) {
     assertContains("Listen 8081\n", $mixedConfig);
     assertSame(0, preg_match('/^Listen 8082/m', $mixedConfig));
@@ -128,56 +193,62 @@ check('omits the VirtualHost for a stopped service', function () use ($mixedConf
     assertSame(false, str_contains($mixedConfig, '<VirtualHost *:8082>'));
 });
 check('records the stopped service as a comment', fn () => assertContains(
-    '# Down is stopped (port 8082 reserved, not bound).',
+    '# down is stopped (port 8082 reserved, not bound).',
     $mixedConfig
 ));
-check('treats a missing enabled key as running', function () {
-    $legacy = wm_generate_config([['id' => 'a', 'name' => 'A', 'path' => '/srv/a', 'port' => 8081]]);
-    assertContains("Listen 8081\n", $legacy);
-});
-check('emits no Listen when every service is stopped', function () {
+check('treats a missing enabled key as running', fn () => assertContains(
+    "Listen 8081\n",
+    wm_generate_config([['id' => 'a', 'name' => 'A', 'path' => '/srv/a', 'port' => 8081]], $cfg)
+));
+check('emits no Listen when every service is stopped', function () use ($cfg) {
     $allDown = wm_generate_config([
         ['id' => 'a', 'name' => 'A', 'path' => '/srv/a', 'port' => 8081, 'enabled' => false],
-    ]);
+    ], $cfg);
     assertSame(0, preg_match('/^Listen \d+/m', $allDown));
     assertContains('No running worktree services', $allDown);
 });
 
-echo "\nwm_import_config\n";
+group('wm_import_config');
 $existing = <<<'CONF'
-# Worktree preview VirtualHosts
 <VirtualHost *:8082>
-    DocumentRoot "/opt/lampp/htdocs/enginepro/.worktrees/AI-Assistent/public"
-    ServerName worktree-ai-assistent.local
+    DocumentRoot "/repo/.worktrees/Feature-A/public"
+    ServerName worktree-feature-a.local
 </VirtualHost>
 
 <VirtualHost *:8083>
-    DocumentRoot "/opt/lampp/htdocs/enginepro/.worktrees/KFC-Contract-and-shift/public"
+    DocumentRoot "/repo/.worktrees/Feature-B/public"
 </VirtualHost>
 CONF;
-$imported = wm_import_config($existing);
+$imported = wm_import_config($existing, $cfg);
 check('imports every vhost', fn () => assertSame(2, count($imported)));
 check('reads the port', fn () => assertSame(8082, $imported[0]['port']));
-check('strips /public back to the worktree root', fn () => assertSame(
-    '/opt/lampp/htdocs/enginepro/.worktrees/AI-Assistent',
+check('strips the docroot suffix back to the worktree root', fn () => assertSame(
+    '/repo/.worktrees/Feature-A',
     $imported[0]['path']
 ));
-check('slugs the id from the directory name', fn () => assertSame('kfc-contract-and-shift', $imported[1]['id']));
-check('returns empty for a config with no vhosts', fn () => assertSame([], wm_import_config('# nothing here')));
-check('round-trips through generate', function () use ($imported) {
-    assertSame($imported, wm_import_config(wm_generate_config($imported)));
+check('slugs the id from the directory name', fn () => assertSame('feature-b', $imported[1]['id']));
+check('marks imported services as running', fn () => assertSame(true, $imported[0]['enabled']));
+check('returns empty for a config with no vhosts', fn () => assertSame([], wm_import_config('# nothing', $cfg)));
+check('round-trips through generate', fn () => assertSame(
+    $imported,
+    wm_import_config(wm_generate_config($imported, $cfg), $cfg)
+));
+check('respects a custom docroot suffix', function () {
+    $webCfg = testConfig(['docroot_suffix' => 'web']);
+    $result = wm_import_config("<VirtualHost *:8081>\nDocumentRoot \"/srv/a/web\"\n</VirtualHost>", $webCfg);
+    assertSame('/srv/a', $result[0]['path']);
 });
 
-echo "\nwm_next_free_port\n";
-check('returns the range start when nothing is taken', fn () => assertSame(8081, wm_next_free_port([])));
-check('skips taken ports', fn () => assertSame(8083, wm_next_free_port([
-    ['port' => 8081], ['port' => 8082],
-])));
-check('fills a gap rather than appending', fn () => assertSame(8082, wm_next_free_port([
-    ['port' => 8081], ['port' => 8083],
-])));
+group('wm_next_free_port');
+check('returns the range start when nothing is taken', fn () => assertSame(8081, wm_next_free_port([], 8081, 8199)));
+check('skips taken ports', fn () => assertSame(8083, wm_next_free_port([['port' => 8081], ['port' => 8082]], 8081, 8199)));
+check('fills a gap rather than appending', fn () => assertSame(8082, wm_next_free_port([['port' => 8081], ['port' => 8083]], 8081, 8199)));
+check('honours a custom range start', fn () => assertSame(9000, wm_next_free_port([], 9000, 9100)));
+check('throws when the range is exhausted', fn () => assertThrows(
+    fn () => wm_next_free_port([['port' => 8081]], 8081, 8081)
+));
 
-echo "\nwm_rewrite_app_url\n";
+group('wm_rewrite_app_url');
 check('replaces a quoted APP_URL', fn () => assertContains(
     'APP_URL="http://10.0.0.1:8090"',
     wm_rewrite_app_url("APP_NAME=x\nAPP_URL=\"http://old:1\"\nDB=y\n", 'http://10.0.0.1:8090')
@@ -206,67 +277,148 @@ check('replaces only the first APP_URL', function () {
     assertContains('APP_URL=http://b', $result);
 });
 
-echo "\nwm_config_has_listen\n";
-$liveConf = "# header\nListen 8081\nListen 8083\n\n<VirtualHost *:8081>\n</VirtualHost>\n";
+group('wm_config_has_listen');
+$liveConf = "# header\nListen 8081\nListen 8083\n";
 check('finds a bound port', fn () => assertSame(true, wm_config_has_listen($liveConf, 8081)));
 check('does not find an unbound port', fn () => assertSame(false, wm_config_has_listen($liveConf, 8082)));
 check('does not match a port as a prefix', fn () => assertSame(false, wm_config_has_listen("Listen 80811\n", 8081)));
-check('does not match a Listen inside a comment', fn () => assertSame(false, wm_config_has_listen("# Listen 8090\n", 8090)));
+check('does not match inside a comment', fn () => assertSame(false, wm_config_has_listen("# Listen 8090\n", 8090)));
 check('tolerates leading whitespace', fn () => assertSame(true, wm_config_has_listen("   Listen 8090\n", 8090)));
 check('returns false for an empty config', fn () => assertSame(false, wm_config_has_listen('', 8081)));
 
-echo "\nwm_validate\n";
+group('wm_validate');
+$tmp = sys_get_temp_dir().'/wm-test-'.getmypid();
+$allowed = $tmp.'/allowed';
+$outside = $tmp.'/outside';
+@mkdir($allowed.'/public', 0777, true);
+@mkdir($outside.'/public', 0777, true);
+@mkdir($tmp.'/nodocroot', 0777, true);
+
+$allowList = [$allowed, $tmp.'/nodocroot'];
 $others = [['id' => 'alpha', 'name' => 'Alpha', 'path' => '/srv/alpha', 'port' => 8081]];
-$goodPath = sys_get_temp_dir().'/wm-test-'.getmypid();
-@mkdir($goodPath.'/public', 0777, true);
 
 check('accepts a valid service', fn () => assertSame([], wm_validate(
-    ['name' => 'Beta', 'path' => $goodPath, 'port' => 8082],
-    $others
+    ['name' => 'Beta', 'path' => $allowed, 'port' => 8082], $others, $cfg, $allowList
 )));
-check('rejects a duplicate port', function () use ($others, $goodPath) {
-    $errors = wm_validate(['name' => 'Beta', 'path' => $goodPath, 'port' => 8081], $others);
-    assertSame(1, count($errors));
-    assertContains('already used by "Alpha"', $errors[0]);
+check('rejects a duplicate port', function () use ($others, $allowed, $cfg, $allowList) {
+    assertContains('already used by "Alpha"', implode(' ', wm_validate(
+        ['name' => 'Beta', 'path' => $allowed, 'port' => 8081], $others, $cfg, $allowList
+    )));
 });
-check('rejects a duplicate name', function () use ($others, $goodPath) {
-    $errors = wm_validate(['name' => 'alpha', 'path' => $goodPath, 'port' => 8082], $others);
-    assertContains('already exists', implode(' ', $errors));
+check('rejects a duplicate name', function () use ($others, $allowed, $cfg, $allowList) {
+    assertContains('already exists', implode(' ', wm_validate(
+        ['name' => 'alpha', 'path' => $allowed, 'port' => 8082], $others, $cfg, $allowList
+    )));
 });
-check('rejects a port outside the range', function () use ($others, $goodPath) {
+check('rejects a port outside the range', function () use ($others, $allowed, $cfg, $allowList) {
     assertContains('Port must be between', implode(' ', wm_validate(
-        ['name' => 'Beta', 'path' => $goodPath, 'port' => 80], $others
+        ['name' => 'Beta', 'path' => $allowed, 'port' => 80], $others, $cfg, $allowList
     )));
 });
-check('rejects a missing path', function () use ($others) {
+check('rejects a path that is not a known worktree', function () use ($others, $outside, $cfg, $allowList) {
+    assertContains('not a worktree of this repository', implode(' ', wm_validate(
+        ['name' => 'Beta', 'path' => $outside, 'port' => 8082], $others, $cfg, $allowList
+    )));
+});
+check('rejects traversal out of an allowed worktree', function () use ($others, $allowed, $cfg, $allowList) {
+    assertContains('not a worktree of this repository', implode(' ', wm_validate(
+        ['name' => 'Beta', 'path' => $allowed.'/../outside', 'port' => 8082], $others, $cfg, $allowList
+    )));
+});
+check('rejects a nonexistent path', function () use ($others, $cfg, $allowList) {
     assertContains('does not exist', implode(' ', wm_validate(
-        ['name' => 'Beta', 'path' => '/nope/nowhere', 'port' => 8082], $others
+        ['name' => 'Beta', 'path' => '/nope/nowhere', 'port' => 8082], $others, $cfg, $allowList
     )));
 });
-check('rejects a directory with no public/', function () use ($others) {
+check('rejects an allowed worktree with no docroot', function () use ($others, $tmp, $cfg, $allowList) {
     assertContains('No public/ directory', implode(' ', wm_validate(
-        ['name' => 'Beta', 'path' => sys_get_temp_dir(), 'port' => 8082], $others
+        ['name' => 'Beta', 'path' => $tmp.'/nodocroot', 'port' => 8082], $others, $cfg, $allowList
     )));
 });
-check('rejects a blank name', function () use ($others, $goodPath) {
+check('rejects a quote in the path', function () use ($others, $cfg, $allowList) {
+    assertContains('cannot contain quotes', implode(' ', wm_validate(
+        ['name' => 'Beta', 'path' => '/srv/"x', 'port' => 8082], $others, $cfg, $allowList
+    )));
+});
+check('rejects a newline in the name', function () use ($others, $allowed, $cfg, $allowList) {
+    assertContains('cannot contain quotes', implode(' ', wm_validate(
+        ['name' => "Beta\nListen 22", 'path' => $allowed, 'port' => 8082], $others, $cfg, $allowList
+    )));
+});
+check('rejects a blank name', function () use ($others, $allowed, $cfg, $allowList) {
     assertContains('Name is required', implode(' ', wm_validate(
-        ['name' => '  ', 'path' => $goodPath, 'port' => 8082], $others
+        ['name' => '  ', 'path' => $allowed, 'port' => 8082], $others, $cfg, $allowList
     )));
 });
-check('rejects a name that slugs to nothing', function () use ($others, $goodPath) {
+check('rejects a name that slugs to nothing', function () use ($others, $allowed, $cfg, $allowList) {
     assertContains('at least one letter or digit', implode(' ', wm_validate(
-        ['name' => '///', 'path' => $goodPath, 'port' => 8082], $others
+        ['name' => '///', 'path' => $allowed, 'port' => 8082], $others, $cfg, $allowList
     )));
 });
-check('a stopped service still reserves its port', function () use ($goodPath) {
+check('rejects a blank path', function () use ($others, $cfg, $allowList) {
+    assertContains('Path is required', implode(' ', wm_validate(
+        ['name' => 'Beta', 'path' => '', 'port' => 8082], $others, $cfg, $allowList
+    )));
+});
+check('a stopped service still reserves its port', function () use ($allowed, $cfg, $allowList) {
     $stopped = [['id' => 'alpha', 'name' => 'Alpha', 'path' => '/srv/alpha', 'port' => 8081, 'enabled' => false]];
     assertContains('already used by "Alpha"', implode(' ', wm_validate(
-        ['name' => 'Beta', 'path' => $goodPath, 'port' => 8081], $stopped
+        ['name' => 'Beta', 'path' => $allowed, 'port' => 8081], $stopped, $cfg, $allowList
     )));
 });
 
-@rmdir($goodPath.'/public');
-@rmdir($goodPath);
+array_map('rmdir', [$allowed.'/public', $outside.'/public', $allowed, $outside, $tmp.'/nodocroot']);
+@rmdir($tmp);
+
+group('wm_detect_repo_root');
+check('finds the repository containing this file', function () {
+    $root = wm_detect_repo_root(__DIR__);
+    assertSame(true, $root === null || is_dir($root.'/.git') || is_file($root.'/.git'));
+});
+check('returns null above the filesystem root', fn () => assertSame(null, wm_detect_repo_root('/')));
+check('skips the tool\'s own repository and keeps walking up', function () {
+    $base = sys_get_temp_dir().'/wm-repo-'.getmypid();
+    @mkdir($base.'/outer/inner/.git', 0777, true);
+    @mkdir($base.'/outer/.git', 0777, true);
+
+    assertSame($base.'/outer', wm_detect_repo_root($base.'/outer/inner', $base.'/outer/inner'));
+    assertSame($base.'/outer/inner', wm_detect_repo_root($base.'/outer/inner'));
+
+    array_map('rmdir', [$base.'/outer/inner/.git', $base.'/outer/inner', $base.'/outer/.git', $base.'/outer', $base]);
+});
+
+group('wm_config');
+check('resolves without a config.php', function () {
+    $config = wm_config(sys_get_temp_dir());
+    assertSame(true, isset($config['port_start'], $config['port_end'], $config['docroot_suffix']));
+});
+check('exposes app_dir and staged_conf', function () {
+    $config = wm_config(sys_get_temp_dir());
+    assertSame(sys_get_temp_dir(), $config['app_dir']);
+    assertContains('generated/', $config['staged_conf']);
+});
+check('every documented key has a default', function () {
+    foreach (['repo_root', 'apachectl', 'managed_conf', 'main_conf', 'backup_dir', 'helper_path',
+        'port_start', 'port_end', 'docroot_suffix', 'server_name_pattern', 'bind', 'port', 'auth_token'] as $key) {
+        assertSame(true, array_key_exists($key, wm_default_config()), $key);
+    }
+});
+
+group('wm_config_problems');
+check('flags a missing repository', function () {
+    $problems = wm_config_problems(testConfig(['repo_root' => null, 'apachectl' => '/bin/sh', 'managed_conf' => '/tmp/x.conf']));
+    assertContains('No git repository found', implode(' ', $problems));
+});
+check('flags an inverted port range', function () {
+    $problems = wm_config_problems(testConfig(['port_start' => 9000, 'port_end' => 8000]));
+    assertContains('port_start is greater than port_end', implode(' ', $problems));
+});
+check('flags a missing apachectl', function () {
+    $problems = wm_config_problems(testConfig(['apachectl' => null]));
+    assertContains('Apache not found', implode(' ', $problems));
+});
+
+// ---------------------------------------------------------------------------
 
 echo "\n";
 echo $failed === 0

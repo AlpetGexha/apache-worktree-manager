@@ -1,29 +1,55 @@
 #!/bin/bash
 #
-# Launch the worktree manager on 0.0.0.0:9999.
+# Launch the worktree manager.
+#
+#     ./start.sh              # bind and port from the resolved config
+#     ./start.sh 8500         # override the port
+#     ./start.sh 8500 127.0.0.1
+#
+# Configure permanently in config.php (bind, port) or via WM_BIND / WM_PORT.
 
-set -euo pipefail
+set -uo pipefail
 
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PORT="${1:-9999}"
 
-if ! command -v php >/dev/null 2>&1; then
-    echo "ERROR: php not found on PATH."
-    exit 1
+command -v php >/dev/null 2>&1 || { echo "ERROR: php not found on PATH." >&2; exit 1; }
+
+eval "$(php "$APP_DIR/bin/dump-config.php")" || { echo "ERROR: could not resolve configuration." >&2; exit 1; }
+
+PORT="${1:-${WM_PORT:-9999}}"
+BIND="${2:-${WM_BIND:-0.0.0.0}}"
+
+if [ -n "${WM_PROBLEMS:-}" ]; then
+    echo "Configuration problems:"
+    echo "  ${WM_PROBLEMS//; /$'\n  '}"
+    echo
+    echo "Run 'php $APP_DIR/bin/doctor.php' for detail. Starting anyway so you can"
+    echo "look around, but Apply will refuse until these are fixed."
+    echo
 fi
 
-if [ ! -x /usr/local/bin/worktree-apply ]; then
-    echo "NOTE: privileged helper not installed yet — Apply will not work."
+if [ ! -x "${WM_HELPER_PATH:-/usr/local/bin/worktree-apply}" ]; then
+    echo "NOTE: the privileged helper is not installed, so Apply will not work."
     echo "      Run once:  sudo $APP_DIR/install.sh"
     echo
 fi
 
-HOST_IP="$(ip -4 -o addr show scope global 2>/dev/null | grep -v tailscale | awk 'NR==1{print $4}' | cut -d/ -f1)"
-echo "Worktree Manager running:"
+if [ "$BIND" = "0.0.0.0" ] && [ -z "${WM_AUTH_TOKEN:-}" ]; then
+    echo "WARNING: listening on all interfaces with no auth_token set."
+    echo "         Anyone who can reach this host on port $PORT can change your"
+    echo "         Apache config and restart it. Set bind to 127.0.0.1, or set"
+    echo "         auth_token in config.php, if this network is not trusted."
+    echo
+fi
+
+echo "Worktree Manager"
 echo "  http://localhost:$PORT"
-[ -n "$HOST_IP" ] && echo "  http://$HOST_IP:$PORT"
+if [ "$BIND" = "0.0.0.0" ]; then
+    HOST_IP="$(ip -4 -o addr show scope global 2>/dev/null | grep -v tailscale | awk 'NR==1{print $4}' | cut -d/ -f1)"
+    [ -n "$HOST_IP" ] && echo "  http://$HOST_IP:$PORT"
+fi
 echo
 echo "Ctrl-C to stop."
 echo
 
-exec php -S "0.0.0.0:$PORT" -t "$APP_DIR" "$APP_DIR/server.php"
+exec php -S "$BIND:$PORT" -t "$APP_DIR" "$APP_DIR/server.php"

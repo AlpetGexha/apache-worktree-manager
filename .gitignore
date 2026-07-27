@@ -1,4 +1,7 @@
-# Local state: contains this machine's LAN IP and worktree paths.
+# Local configuration. Copy config.example.php to create it.
+config.php
+
+# Local state: this machine's LAN IP and worktree paths.
 # Rebuilt on first run by importing the live Apache config.
 services.json
 
