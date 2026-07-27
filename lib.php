@@ -32,6 +32,7 @@ function wm_default_config(): array
         'bind' => '0.0.0.0',
         'port' => 9999,
         'auth_token' => null,
+        'worktree_dir' => '.worktrees',
     ];
 }
 
@@ -495,6 +496,122 @@ function wm_validate(array $service, array $others, array $config, array $allowe
     }
 
     return $errors;
+}
+
+/**
+ * True when a string is acceptable as a git branch name.
+ *
+ * Follows git-check-ref-format: space, ~ ^ : ? * [ \ and control characters are
+ * illegal in a ref. Characters git does allow but a shell would interpret —
+ * parentheses, &, ; and friends — are kept, because real branches use them;
+ * wm_shell_quote handles those when the command is built.
+ *
+ * The single quote is the one exception: it is the quoting character, so a
+ * branch containing it could not be embedded unambiguously.
+ */
+function wm_is_safe_branch(string $branch): bool
+{
+    if ($branch === '' || strlen($branch) > 200) {
+        return false;
+    }
+
+    if (preg_match('/[\x00-\x20\x7f~^:?*\[\\\\\']/', $branch) === 1) {
+        return false;
+    }
+
+    if (str_contains($branch, '..') || str_contains($branch, '//')) {
+        return false;
+    }
+
+    if (str_starts_with($branch, '-') || str_starts_with($branch, '/') || str_ends_with($branch, '/')) {
+        return false;
+    }
+
+    return ! str_ends_with($branch, '.lock');
+}
+
+/**
+ * Quote a value for a shell, but only when it actually needs it.
+ *
+ * Keeps the generated command readable in the common case and correct in the
+ * awkward one, e.g. a branch called Changes-For-Ticket-(RACI).
+ */
+function wm_shell_quote(string $value): string
+{
+    return preg_match('#^[A-Za-z0-9._/-]+$#', $value) === 1 ? $value : "'".$value."'";
+}
+
+/**
+ * True when a string is acceptable as a worktree directory name.
+ */
+function wm_is_safe_dirname(string $dir): bool
+{
+    return preg_match('/^[A-Za-z0-9._-]{1,100}$/', $dir) === 1 && ! str_contains($dir, '..');
+}
+
+/**
+ * Build the shell command that creates a worktree and prepares it for serving.
+ *
+ * This tool does not run it — creating worktrees stays in the user's hands. The
+ * command is chained with && so a failing step stops the rest.
+ *
+ * @param  array{env?: bool, composer?: bool, npm?: bool, key?: bool}  $steps
+ * @param  array<string, mixed>  $config
+ */
+function wm_worktree_command(string $branch, string $dir, bool $newBranch, array $steps, array $config): string
+{
+    $relative = trim((string) $config['worktree_dir'], '/').'/'.$dir;
+
+    $lines = ['cd '.rtrim((string) $config['repo_root'], '/')];
+
+    $lines[] = $newBranch
+        ? sprintf('git worktree add %s -b %s', $relative, wm_shell_quote($branch))
+        : sprintf('git worktree add %s %s', $relative, wm_shell_quote($branch));
+
+    if ($steps['env'] ?? false) {
+        $lines[] = sprintf('cp .env %s/.env', $relative);
+    }
+
+    if ($steps['composer'] ?? false) {
+        $lines[] = sprintf('composer install --working-dir=%s', $relative);
+    }
+
+    if ($steps['key'] ?? false) {
+        $lines[] = sprintf('php %s/artisan key:generate', $relative);
+    }
+
+    if ($steps['npm'] ?? false) {
+        $lines[] = sprintf('npm --prefix %s install', $relative);
+        $lines[] = sprintf('npm --prefix %s run build', $relative);
+    }
+
+    return implode(" && \\\n  ", $lines);
+}
+
+/**
+ * Local branches that are not already checked out in a worktree.
+ *
+ * @param  string  $branchList  Output of `git branch --format=%(refname:short)`
+ * @param  list<string>  $checkedOut  Branch names git reports for existing worktrees
+ * @return list<string>
+ */
+function wm_available_branches(string $branchList, array $checkedOut): array
+{
+    $branches = [];
+
+    foreach (explode("\n", $branchList) as $line) {
+        $name = trim($line);
+
+        if ($name === '' || in_array($name, $checkedOut, true) || ! wm_is_safe_branch($name)) {
+            continue;
+        }
+
+        $branches[] = $name;
+    }
+
+    sort($branches);
+
+    return array_values(array_unique($branches));
 }
 
 /**

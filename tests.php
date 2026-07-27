@@ -370,6 +370,110 @@ check('a stopped service still reserves its port', function () use ($allowed, $c
 array_map('rmdir', [$allowed.'/public', $outside.'/public', $allowed, $outside, $tmp.'/nodocroot']);
 @rmdir($tmp);
 
+group('wm_is_safe_branch');
+check('accepts a normal branch', fn () => assertSame(true, wm_is_safe_branch('feature/checkout-redesign')));
+check('accepts dots and underscores', fn () => assertSame(true, wm_is_safe_branch('release/v1.2_rc')));
+check('rejects empty', fn () => assertSame(false, wm_is_safe_branch('')));
+check('rejects a space', fn () => assertSame(false, wm_is_safe_branch('my branch')));
+check('accepts characters git allows but a shell would eat', function () {
+    foreach (['Changes-For-Ticket-(RACI)', 'RemoveDate&Kernel', 'a;b', 'a|b', 'a$b', 'a`b', 'a<b'] as $branch) {
+        assertSame(true, wm_is_safe_branch($branch), $branch);
+    }
+});
+check('rejects a single quote, the quoting character', fn () => assertSame(false, wm_is_safe_branch("a'b")));
+check('rejects git-illegal characters', function () {
+    foreach (['~', '^', ':', '?', '*', '[', '\\'] as $char) {
+        assertSame(false, wm_is_safe_branch('a'.$char.'b'), "char $char");
+    }
+});
+check('rejects a double dot', fn () => assertSame(false, wm_is_safe_branch('a..b')));
+check('rejects a leading dash', fn () => assertSame(false, wm_is_safe_branch('-rf')));
+check('rejects a trailing slash', fn () => assertSame(false, wm_is_safe_branch('feature/')));
+check('rejects a .lock suffix', fn () => assertSame(false, wm_is_safe_branch('main.lock')));
+check('rejects a newline', fn () => assertSame(false, wm_is_safe_branch("main\nrm -rf /")));
+
+group('wm_is_safe_dirname');
+check('accepts a plain name', fn () => assertSame(true, wm_is_safe_dirname('checkout-redesign')));
+check('rejects a slash', fn () => assertSame(false, wm_is_safe_dirname('a/b')));
+check('rejects traversal', fn () => assertSame(false, wm_is_safe_dirname('..')));
+check('rejects empty', fn () => assertSame(false, wm_is_safe_dirname('')));
+
+group('wm_worktree_command');
+$mkCfg = testConfig(['repo_root' => '/srv/app', 'worktree_dir' => '.worktrees']);
+check('creates a new branch by default', fn () => assertContains(
+    'git worktree add .worktrees/feat feature/x',
+    wm_worktree_command('feature/x', 'feat', false, [], $mkCfg)
+));
+check('passes -b when creating the branch', fn () => assertContains(
+    'git worktree add .worktrees/feat -b feature/x',
+    wm_worktree_command('feature/x', 'feat', true, [], $mkCfg)
+));
+check('starts by entering the repository', fn () => assertSame(
+    0,
+    strpos(wm_worktree_command('x', 'x', true, [], $mkCfg), 'cd /srv/app')
+));
+check('chains steps with &&', function () use ($mkCfg) {
+    $cmd = wm_worktree_command('x', 'x', true, ['env' => true, 'composer' => true], $mkCfg);
+    assertSame(3, substr_count($cmd, '&&'));
+});
+check('adds the .env copy', fn () => assertContains(
+    'cp .env .worktrees/feat/.env',
+    wm_worktree_command('x', 'feat', true, ['env' => true], $mkCfg)
+));
+check('adds composer install', fn () => assertContains(
+    'composer install --working-dir=.worktrees/feat',
+    wm_worktree_command('x', 'feat', true, ['composer' => true], $mkCfg)
+));
+check('adds key:generate', fn () => assertContains(
+    'php .worktrees/feat/artisan key:generate',
+    wm_worktree_command('x', 'feat', true, ['key' => true], $mkCfg)
+));
+check('adds npm install and build', function () use ($mkCfg) {
+    $cmd = wm_worktree_command('x', 'feat', true, ['npm' => true], $mkCfg);
+    assertContains('npm --prefix .worktrees/feat install', $cmd);
+    assertContains('npm --prefix .worktrees/feat run build', $cmd);
+});
+check('omits every unselected step', function () use ($mkCfg) {
+    $cmd = wm_worktree_command('x', 'feat', true, [], $mkCfg);
+    foreach (['cp .env', 'composer', 'npm', 'artisan'] as $absent) {
+        assertSame(false, str_contains($cmd, $absent), $absent);
+    }
+});
+check('honours a custom worktree_dir', fn () => assertContains(
+    'git worktree add trees/feat',
+    wm_worktree_command('x', 'feat', false, [], testConfig(['repo_root' => '/srv/app', 'worktree_dir' => 'trees/']))
+));
+
+group('wm_available_branches');
+$branchList = "develop\nmain\nfeature/a\nfeature/b\n";
+check('excludes branches already checked out', fn () => assertSame(
+    ['feature/b', 'main'],
+    wm_available_branches($branchList, ['develop', 'feature/a'])
+));
+check('sorts the result', fn () => assertSame(
+    ['develop', 'feature/a', 'feature/b', 'main'],
+    wm_available_branches($branchList, [])
+));
+check('drops names git itself would reject', fn () => assertSame(
+    ['ok'],
+    wm_available_branches("ok\nbad name\nbad~name\n", [])
+));
+check('keeps names needing shell quoting', fn () => assertSame(
+    ['Ticket-(RACI)'],
+    wm_available_branches("Ticket-(RACI)\n", [])
+));
+
+group('wm_shell_quote');
+check('leaves a plain branch unquoted', fn () => assertSame('feature/x', wm_shell_quote('feature/x')));
+check('quotes parentheses', fn () => assertSame("'Ticket-(RACI)'", wm_shell_quote('Ticket-(RACI)')));
+check('quotes an ampersand', fn () => assertSame("'a&b'", wm_shell_quote('a&b')));
+check('quotes a branch needing it inside the command', fn () => assertContains(
+    "-b 'Changes-For-Ticket-(RACI)'",
+    wm_worktree_command('Changes-For-Ticket-(RACI)', 'raci', true, [], testConfig(['repo_root' => '/srv/app']))
+));
+check('handles empty output', fn () => assertSame([], wm_available_branches('', [])));
+check('deduplicates', fn () => assertSame(['a'], wm_available_branches("a\na\n", [])));
+
 group('wm_detect_repo_root');
 check('finds the repository containing this file', function () {
     $root = wm_detect_repo_root(__DIR__);

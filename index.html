@@ -216,6 +216,43 @@
   .bar-row select { flex: 1 1 16rem; min-width: 0; }
   .hint { color: var(--ink-3); font-size: .8rem; margin: .55rem 0 0; }
 
+  /* ---- Worktree command builder ---------------------------------------- */
+  .maker {
+    background: var(--surface); border: 1px solid var(--line);
+    border-radius: var(--radius); margin-top: .6rem;
+  }
+  .maker summary {
+    cursor: pointer; padding: .8rem 1rem; font-weight: 550; font-size: .9rem;
+    list-style: none; display: flex; align-items: center; gap: .5rem;
+  }
+  .maker summary::-webkit-details-marker { display: none; }
+  .maker summary::before {
+    content: "+"; font-family: var(--mono); color: var(--ink-3);
+    font-size: 1rem; line-height: 1;
+  }
+  .maker[open] summary::before { content: "−"; }
+  .maker summary:focus-visible { outline: 2px solid var(--action); outline-offset: -2px; border-radius: var(--radius); }
+  .maker-body { padding: 0 1rem 1rem; border-top: 1px solid var(--line); padding-top: .9rem; }
+
+  .field-row { display: flex; gap: .7rem; flex-wrap: wrap; margin-bottom: .8rem; }
+  .field { display: flex; flex-direction: column; gap: .25rem; flex: 1 1 15rem; min-width: 0; }
+  .field span {
+    font-size: .7rem; text-transform: uppercase; letter-spacing: .07em;
+    color: var(--ink-3); font-weight: 600;
+  }
+  .field input { width: 100%; font-family: var(--mono); font-size: .84rem; }
+
+  .opts { display: flex; gap: .5rem 1.1rem; flex-wrap: wrap; margin-bottom: .85rem; }
+  .opts label {
+    display: flex; align-items: center; gap: .4rem;
+    font-size: .84rem; color: var(--ink-2); cursor: pointer;
+  }
+  .opts input { accent-color: var(--action); margin: 0; }
+  .opts code { font-family: var(--mono); font-size: .8rem; color: var(--ink); }
+
+  .maker .cmd { align-items: flex-start; }
+  .maker .cmd code { white-space: pre; line-height: 1.6; }
+
   .footer {
     display: flex; justify-content: space-between; align-items: center;
     gap: 1rem; flex-wrap: wrap; margin-top: 1.5rem;
@@ -290,6 +327,43 @@
     <button id="addBtn" class="primary">Add service</button>
   </section>
   <p class="hint" id="addHint"></p>
+
+  <details class="maker" id="maker">
+    <summary>Create a new worktree</summary>
+    <div class="maker-body">
+      <p class="hint" style="margin-top:0">
+        This tool doesn't create worktrees — it builds the command so you can run it
+        yourself. Once the worktree exists it shows up above, ready for a port.
+      </p>
+
+      <div class="field-row">
+        <label class="field">
+          <span>Branch</span>
+          <input id="mkBranch" type="text" list="mkBranches" spellcheck="false"
+                 placeholder="feature/checkout-redesign">
+          <datalist id="mkBranches"></datalist>
+        </label>
+        <label class="field">
+          <span>Folder</span>
+          <input id="mkDir" type="text" spellcheck="false" placeholder="from branch name">
+        </label>
+      </div>
+
+      <div class="opts">
+        <label><input type="checkbox" id="mkNew" checked> Create the branch</label>
+        <label><input type="checkbox" id="mkEnv" checked> Copy <code>.env</code></label>
+        <label><input type="checkbox" id="mkComposer" checked> <code>composer install</code></label>
+        <label><input type="checkbox" id="mkKey"> <code>artisan key:generate</code></label>
+        <label><input type="checkbox" id="mkNpm"> <code>npm install</code> + build</label>
+      </div>
+
+      <div class="cmd" id="mkCmdWrap">
+        <code id="mkCmd">Enter a branch name.</code>
+        <button id="mkCopy" class="tiny">Copy</button>
+      </div>
+      <p class="hint" id="mkNote"></p>
+    </div>
+  </details>
 
   <div class="footer">
     <span class="footer-note" id="pendingNote"></span>
@@ -546,6 +620,7 @@ function render(v) {
 
   renderRail(v);
   renderBanners(v);
+  renderBranches(v);
 
   const host = $('services');
   host.innerHTML = '';
@@ -640,6 +715,83 @@ $('applyBtn').onclick = async () => {
   if (data.view) render(data.view);
   else refresh();
 };
+
+/* ---- Worktree command builder ------------------------------------------ */
+const makerInputs = ['mkBranch', 'mkDir', 'mkNew', 'mkEnv', 'mkComposer', 'mkKey', 'mkNpm'];
+let makerTimer = null;
+let currentCommand = '';
+
+async function buildCommand() {
+  const branch = $('mkBranch').value.trim();
+  const code = $('mkCmd');
+  const note = $('mkNote');
+
+  if (!branch) {
+    currentCommand = '';
+    code.textContent = 'Enter a branch name.';
+    note.textContent = '';
+    return;
+  }
+
+  const data = await api('/api/worktree-command', {
+    method: 'POST',
+    body: JSON.stringify({
+      branch,
+      dir: $('mkDir').value.trim(),
+      new_branch: $('mkNew').checked,
+      env: $('mkEnv').checked,
+      composer: $('mkComposer').checked,
+      key: $('mkKey').checked,
+      npm: $('mkNpm').checked,
+    }),
+  });
+
+  if (!data) {
+    currentCommand = '';
+    code.textContent = 'Fix the branch or folder name above.';
+    note.textContent = '';
+    return;
+  }
+
+  currentCommand = data.command;
+  code.textContent = data.command;
+  $('mkDir').placeholder = data.dir;
+  note.textContent = $('mkEnv').checked
+    ? 'Copying .env keeps the parent database. Adding a port here rewrites APP_URL for you.'
+    : 'Remember the worktree needs its own .env before Laravel will boot.';
+}
+
+function queueBuild() {
+  clearTimeout(makerTimer);
+  makerTimer = setTimeout(buildCommand, 250);
+}
+
+makerInputs.forEach((id) => {
+  const node = $(id);
+  node.addEventListener(node.type === 'checkbox' ? 'change' : 'input', queueBuild);
+});
+
+$('mkCopy').onclick = async () => {
+  if (!currentCommand) return;
+  const btn = $('mkCopy');
+  try {
+    await navigator.clipboard.writeText(currentCommand);
+    btn.textContent = 'Copied';
+  } catch {
+    btn.textContent = 'Select it';
+  }
+  setTimeout(() => { btn.textContent = 'Copy'; }, 2000);
+};
+
+function renderBranches(v) {
+  const list = $('mkBranches');
+  list.innerHTML = '';
+  (v.branches || []).forEach((b) => list.append(new Option(b)));
+
+  $('mkBranch').placeholder = (v.branches && v.branches.length)
+    ? `new branch, or pick one of ${v.branches.length} existing`
+    : 'feature/checkout-redesign';
+}
 
 /* ---- Polling ----------------------------------------------------------- */
 async function refresh() {

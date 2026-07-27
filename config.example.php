@@ -59,6 +59,12 @@ return [
     // 'server_name_pattern' => 'worktree-%s.local',
 
     /*
+     * Directory, relative to repo_root, that the "create a new worktree"
+     * command puts worktrees in.
+     */
+    // 'worktree_dir' => '.worktrees',
+
+    /*
      * Where install.sh puts the privileged helper.
      */
     // 'helper_path' => '/usr/local/bin/worktree-apply',

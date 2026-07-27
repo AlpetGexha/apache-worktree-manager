@@ -94,6 +94,34 @@ function wm_git_worktrees(array $config): array
 }
 
 /**
+ * Local branches that have no worktree yet, for the create-command builder.
+ *
+ * Every checked-out branch is excluded, the main checkout's included — git
+ * refuses to put the same branch in two worktrees.
+ *
+ * @return list<string>
+ */
+function wm_branch_choices(array $config): array
+{
+    if ($config['repo_root'] === null) {
+        return [];
+    }
+
+    $repo = escapeshellarg((string) $config['repo_root']);
+
+    $checkedOut = array_values(array_filter(array_column(
+        wm_parse_worktrees((string) @shell_exec("git -C $repo worktree list --porcelain 2>/dev/null")),
+        'branch'
+    )));
+
+    // The format argument must be quoted: unquoted parentheses are a shell syntax error.
+    $format = escapeshellarg('--format=%(refname:short)');
+    $output = (string) @shell_exec("git -C $repo branch $format 2>/dev/null");
+
+    return wm_available_branches($output, $checkedOut);
+}
+
+/**
  * Everything the UI needs in one payload.
  */
 function wm_build_view(array $state, array $config): array
@@ -126,6 +154,8 @@ function wm_build_view(array $state, array $config): array
         'host_ip' => $state['host_ip'],
         'services' => $view,
         'available' => $available,
+        'branches' => wm_branch_choices($config),
+        'worktree_dir' => $config['worktree_dir'],
         'next_port' => wm_next_free_port($state['services'], (int) $config['port_start'], (int) $config['port_end']),
         'pending' => wm_has_pending_changes($state, $config),
         'helper_installed' => is_executable((string) $config['helper_path']),
@@ -432,6 +462,51 @@ switch (true) {
             'output' => $output !== '' ? $output : 'No output from helper.',
             'view' => wm_build_view($state, $config),
         ], $exitCode === 0 ? 200 : 500);
+
+        // no break
+
+    case $path === '/api/worktree-command' && $method === 'POST':
+        $branch = trim((string) ($input['branch'] ?? ''));
+        $dir = trim((string) ($input['dir'] ?? ''));
+        $errors = [];
+
+        if (! wm_is_safe_branch($branch)) {
+            $errors[] = $branch === ''
+                ? 'Enter a branch name.'
+                : 'That is not a valid branch name. Avoid spaces, quotes and ~^:?*[\\.';
+        }
+
+        if ($dir === '') {
+            $dir = wm_slug($branch);
+        }
+
+        if (! wm_is_safe_dirname($dir)) {
+            $errors[] = 'Folder name may only contain letters, digits, dot, dash and underscore.';
+        }
+
+        if ($config['repo_root'] === null) {
+            $errors[] = 'No repository configured, so there is nowhere to create a worktree.';
+        }
+
+        if ($errors !== []) {
+            wm_json(['errors' => $errors], 422);
+        }
+
+        wm_json([
+            'command' => wm_worktree_command(
+                $branch,
+                $dir,
+                (bool) ($input['new_branch'] ?? true),
+                [
+                    'env' => (bool) ($input['env'] ?? false),
+                    'composer' => (bool) ($input['composer'] ?? false),
+                    'key' => (bool) ($input['key'] ?? false),
+                    'npm' => (bool) ($input['npm'] ?? false),
+                ],
+                $config
+            ),
+            'dir' => $dir,
+        ]);
 
         // no break
 

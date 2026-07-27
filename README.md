@@ -76,6 +76,35 @@ Start it, open `http://localhost:9999`, and you get one row per worktree.
 - **Preview config** — see exactly what will be written before you commit to it.
 - **Apply** — writes the config and restarts Apache.
 
+### Creating a worktree
+
+**Create a new worktree** builds the command for you rather than running it —
+worktree creation stays in your hands. Type or pick a branch, tick what the new
+worktree needs, and copy the result:
+
+```bash
+cd /var/www/my-project && \
+  git worktree add .worktrees/checkout-redesign -b feature/checkout-redesign && \
+  cp .env .worktrees/checkout-redesign/.env && \
+  composer install --working-dir=.worktrees/checkout-redesign && \
+  php .worktrees/checkout-redesign/artisan key:generate && \
+  npm --prefix .worktrees/checkout-redesign install && \
+  npm --prefix .worktrees/checkout-redesign run build
+```
+
+The branch field lists every local branch that is not already checked out, since
+git will not put one branch in two worktrees. The folder name is derived from
+the branch unless you override it. Steps are chained with `&&`, so a failure
+stops the rest.
+
+Copying `.env` keeps the parent's database — change `DB_DATABASE` afterwards if
+you want the worktree isolated. `APP_URL` you can leave alone: assigning a port
+here rewrites it.
+
+Run the command, and the new worktree appears in the list above ready for a
+port. Set `worktree_dir` in `config.php` to put worktrees somewhere other than
+`.worktrees/`.
+
 Nothing reaches Apache until you press **Apply**. Until then edits are saved
 locally and the page tells you changes are not live yet.
 
@@ -106,6 +135,7 @@ built-in defaults  ->  auto-detection  ->  config.php  ->  environment
 | `port_start` / `port_end` | `8081` / `8199` | Range offered to new services |
 | `docroot_suffix` | `public` | Subdirectory Apache serves (`web`, or `''`) |
 | `server_name_pattern` | `worktree-%s.local` | `ServerName`; `%s` is the slug |
+| `worktree_dir` | `.worktrees` | Where the create command puts new worktrees |
 | `bind` | `0.0.0.0` | Interface the app listens on |
 | `port` | `9999` | Port the app listens on |
 | `auth_token` | none | Shared secret; see Security |
