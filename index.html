@@ -1,0 +1,624 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Worktree Ports</title>
+<style>
+  :root {
+    --panel:   #e8e6e3;
+    --surface: #ffffff;
+    --sunk:    #f4f3f1;
+    --line:    #d3cfc9;
+    --line-2:  #bdb8b0;
+    --ink:     #16181d;
+    --ink-2:   #5f6470;
+    --ink-3:   #8b9099;
+    --running: #1f7a4d;
+    --stopped: #98938a;
+    --action:  #4338ca;
+    --pending: #b45309;
+    --danger:  #b42318;
+    --radius: 10px;
+    --mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+    --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --panel:   #16181c;
+      --surface: #1d2026;
+      --sunk:    #121418;
+      --line:    #2c3038;
+      --line-2:  #3c414b;
+      --ink:     #e8eaee;
+      --ink-2:   #a2a9b6;
+      --ink-3:   #757c88;
+      --running: #3fb977;
+      --stopped: #6d737e;
+      --action:  #8b8bf5;
+      --pending: #e0a44a;
+      --danger:  #f27a70;
+    }
+  }
+
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    padding: 2.5rem 1.25rem 4rem;
+    background: var(--panel);
+    color: var(--ink);
+    font: 15px/1.55 var(--sans);
+  }
+  .wrap { max-width: 940px; margin: 0 auto; }
+
+  /* ---- Masthead ------------------------------------------------------- */
+  .masthead {
+    display: flex; align-items: baseline; justify-content: space-between;
+    gap: 1rem; flex-wrap: wrap; margin-bottom: 1.5rem;
+  }
+  h1 {
+    font-size: 1.05rem; font-weight: 650; margin: 0;
+    letter-spacing: -0.01em;
+  }
+  h1 span { color: var(--ink-3); font-weight: 450; }
+  .host {
+    display: flex; align-items: center; gap: .4rem;
+    font-family: var(--mono); font-size: .82rem; color: var(--ink-2);
+  }
+
+  /* ---- Port rail (signature) ------------------------------------------ */
+  .rail {
+    display: flex; gap: 3px; margin-bottom: 1.75rem;
+    padding: 0; list-style: none; overflow-x: auto; padding-bottom: .35rem;
+  }
+  .rail li { flex: 1 1 0; min-width: 52px; display: flex; }
+  .seg {
+    flex: 1; border: 0; padding: 0; margin: 0; background: none;
+    font: inherit; text-align: left; cursor: default;
+    display: flex; flex-direction: column; gap: .3rem;
+  }
+  .seg .bar {
+    height: 7px; border-radius: 3px;
+    background: var(--line-2);
+    transition: background .15s ease, box-shadow .15s ease;
+  }
+  .seg .num {
+    font-family: var(--mono); font-size: .72rem;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-3); letter-spacing: -0.02em;
+  }
+  .seg.running .bar { background: var(--running); }
+  .seg.running .num { color: var(--ink); }
+  .seg.stopped .bar {
+    background: transparent;
+    box-shadow: inset 0 0 0 1.5px var(--stopped);
+  }
+  .seg.stopped .num { color: var(--ink-2); }
+  .seg.free .bar { background: var(--line); }
+  .seg.free { cursor: pointer; }
+  .seg.free:hover .bar { background: var(--action); }
+  .seg.free:hover .num { color: var(--action); }
+  .seg:focus-visible { outline: 2px solid var(--action); outline-offset: 3px; border-radius: 4px; }
+
+  /* ---- Banners --------------------------------------------------------- */
+  .banner {
+    display: flex; gap: .85rem; align-items: flex-start;
+    background: var(--surface); border: 1px solid var(--line);
+    border-left: 3px solid var(--line-2);
+    border-radius: var(--radius); padding: .9rem 1rem; margin-bottom: 1rem;
+  }
+  .banner.warn { border-left-color: var(--pending); }
+  .banner.info { border-left-color: var(--action); }
+  .banner-body { flex: 1; min-width: 0; }
+  .banner-title { font-weight: 600; font-size: .92rem; margin: 0 0 .2rem; }
+  .banner p { margin: 0; color: var(--ink-2); font-size: .87rem; }
+  .cmd {
+    display: flex; align-items: center; gap: .5rem; margin-top: .6rem;
+    background: var(--sunk); border: 1px solid var(--line);
+    border-radius: 7px; padding: .45rem .5rem .45rem .7rem;
+  }
+  .cmd code {
+    font-family: var(--mono); font-size: .8rem; color: var(--ink);
+    overflow-x: auto; white-space: nowrap; flex: 1; scrollbar-width: none;
+  }
+  .cmd code::-webkit-scrollbar { display: none; }
+
+  /* ---- Service rows ---------------------------------------------------- */
+  .services { display: flex; flex-direction: column; gap: .6rem; margin-bottom: 1.5rem; }
+  .svc {
+    display: grid; align-items: center; gap: 1rem;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    background: var(--surface); border: 1px solid var(--line);
+    border-radius: var(--radius); padding: .85rem 1rem;
+    transition: border-color .15s ease, opacity .15s ease;
+  }
+  .svc:hover { border-color: var(--line-2); }
+  .svc.is-stopped { opacity: .68; }
+  .svc.is-stopped:hover { opacity: 1; }
+
+  .chip {
+    display: flex; flex-direction: column; align-items: center; gap: .2rem;
+    padding: .4rem .55rem; border-radius: 8px;
+    background: var(--sunk); border: 1px solid var(--line);
+    position: relative;
+  }
+  .chip::before {
+    content: ""; position: absolute; left: 0; top: 12%; bottom: 12%;
+    width: 3px; border-radius: 3px; background: var(--stopped);
+  }
+  .svc.is-running .chip::before { background: var(--running); }
+  .chip input {
+    width: 4.4rem; padding: 0; border: 0; background: none; color: var(--ink);
+    font-family: var(--mono); font-size: 1.15rem; font-weight: 600;
+    font-variant-numeric: tabular-nums; letter-spacing: -0.03em; text-align: center;
+    -moz-appearance: textfield;
+  }
+  .chip input::-webkit-outer-spin-button,
+  .chip input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+  .chip input:focus { outline: none; color: var(--action); }
+  .chip label {
+    font-size: .6rem; text-transform: uppercase; letter-spacing: .09em;
+    color: var(--ink-3); font-weight: 600;
+  }
+
+  .meta { min-width: 0; }
+  .meta-top { display: flex; align-items: baseline; gap: .55rem; flex-wrap: wrap; }
+  .name { font-weight: 600; font-size: .95rem; letter-spacing: -0.01em; }
+  .branch {
+    font-family: var(--mono); font-size: .76rem; color: var(--ink-2);
+    background: var(--sunk); border-radius: 4px; padding: .05rem .35rem;
+  }
+  .path {
+    font-family: var(--mono); font-size: .74rem; color: var(--ink-3);
+    margin-top: .2rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .meta a { color: var(--action); text-decoration: none; font-size: .8rem; font-family: var(--mono); }
+  .meta a:hover { text-decoration: underline; }
+  .flag {
+    font-size: .68rem; font-weight: 600; text-transform: uppercase; letter-spacing: .05em;
+    color: var(--danger); border: 1px solid currentColor; border-radius: 4px; padding: 0 .3rem;
+  }
+
+  .actions { display: flex; gap: .4rem; align-items: center; }
+
+  /* ---- Controls -------------------------------------------------------- */
+  button {
+    font: inherit; font-size: .85rem; font-weight: 500;
+    padding: .42rem .8rem; border-radius: 7px; cursor: pointer;
+    border: 1px solid var(--line-2); background: var(--surface); color: var(--ink);
+    transition: border-color .12s ease, color .12s ease, background .12s ease;
+    white-space: nowrap;
+  }
+  button:hover:not(:disabled) { border-color: var(--ink-2); }
+  button:focus-visible { outline: 2px solid var(--action); outline-offset: 2px; }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  button.primary { background: var(--action); border-color: var(--action); color: #fff; }
+  button.primary:hover:not(:disabled) { filter: brightness(1.1); }
+  button.ghost { border-color: transparent; background: transparent; color: var(--ink-2); }
+  button.ghost:hover:not(:disabled) { border-color: var(--line-2); color: var(--ink); }
+  button.danger:hover:not(:disabled) { border-color: var(--danger); color: var(--danger); }
+  button.tiny { font-size: .78rem; padding: .3rem .55rem; }
+
+  input[type=text], input[type=number], select {
+    font: inherit; font-size: .87rem; padding: .42rem .6rem; border-radius: 7px;
+    border: 1px solid var(--line-2); background: var(--surface); color: var(--ink);
+  }
+  input:focus, select:focus { outline: 2px solid var(--action); outline-offset: -1px; border-color: transparent; }
+  .host input { font-family: var(--mono); width: 9.5rem; }
+
+  /* ---- Add / footer ---------------------------------------------------- */
+  .bar-row {
+    display: flex; gap: .55rem; align-items: center; flex-wrap: wrap;
+    background: var(--surface); border: 1px dashed var(--line-2);
+    border-radius: var(--radius); padding: .85rem 1rem;
+  }
+  .bar-row select { flex: 1 1 16rem; min-width: 0; }
+  .hint { color: var(--ink-3); font-size: .8rem; margin: .55rem 0 0; }
+
+  .footer {
+    display: flex; justify-content: space-between; align-items: center;
+    gap: 1rem; flex-wrap: wrap; margin-top: 1.5rem;
+  }
+  .footer-note { color: var(--ink-3); font-size: .8rem; }
+
+  pre {
+    background: var(--sunk); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: .85rem 1rem; overflow-x: auto; font-family: var(--mono); font-size: .78rem;
+    margin: 1rem 0 0; white-space: pre; color: var(--ink-2); line-height: 1.5;
+  }
+
+  .empty {
+    text-align: center; padding: 2.5rem 1rem; color: var(--ink-3);
+    border: 1px dashed var(--line-2); border-radius: var(--radius); background: var(--surface);
+  }
+  .empty strong { display: block; color: var(--ink); font-size: .95rem; margin-bottom: .3rem; }
+
+  /* ---- Toasts ---------------------------------------------------------- */
+  #toasts {
+    position: fixed; bottom: 1.25rem; right: 1.25rem; z-index: 50;
+    display: flex; flex-direction: column; gap: .5rem; max-width: min(26rem, calc(100vw - 2.5rem));
+  }
+  .toast {
+    display: flex; gap: .6rem; align-items: flex-start;
+    background: var(--surface); border: 1px solid var(--line);
+    border-left: 3px solid var(--ink-3);
+    border-radius: 8px; padding: .65rem .8rem; font-size: .85rem;
+    box-shadow: 0 6px 20px rgb(0 0 0 / .13);
+    animation: slide .18s ease-out;
+  }
+  .toast.ok   { border-left-color: var(--running); }
+  .toast.err  { border-left-color: var(--danger); }
+  .toast.warn { border-left-color: var(--pending); }
+  .toast button { padding: 0 .2rem; border: 0; background: none; color: var(--ink-3); font-size: 1rem; line-height: 1; }
+  @keyframes slide { from { opacity: 0; transform: translateY(6px); } }
+
+  .hidden { display: none !important; }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+  }
+
+  @media (max-width: 620px) {
+    body { padding: 1.5rem .85rem 3rem; }
+    .svc { grid-template-columns: auto minmax(0, 1fr); }
+    .actions { grid-column: 1 / -1; justify-content: flex-end; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="masthead">
+    <h1>Worktree Ports <span>· EnginePro</span></h1>
+    <div class="host">
+      <label for="hostIp">Serving on</label>
+      <input id="hostIp" type="text" spellcheck="false" aria-label="Host IP address">
+      <button id="saveIp" class="ghost tiny">Save</button>
+    </div>
+  </header>
+
+  <ul class="rail" id="rail" aria-label="Port allocation"></ul>
+
+  <div id="banners"></div>
+
+  <main class="services" id="services" aria-live="polite"></main>
+
+  <section class="bar-row">
+    <select id="newWorktree" aria-label="Worktree to add"></select>
+    <input id="newPort" type="number" aria-label="Port" style="width:6rem">
+    <button id="addBtn" class="primary">Add service</button>
+  </section>
+  <p class="hint" id="addHint"></p>
+
+  <div class="footer">
+    <span class="footer-note" id="pendingNote"></span>
+    <div class="actions">
+      <button id="previewBtn" class="ghost">Preview config</button>
+      <button id="applyBtn" class="primary">Apply changes</button>
+    </div>
+  </div>
+
+  <pre id="preview" class="hidden" aria-live="polite"></pre>
+  <pre id="applyOut" class="hidden" aria-live="polite"></pre>
+</div>
+
+<div id="toasts" aria-live="polite"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined) node.textContent = text;
+  return node;
+};
+
+let view = null;
+let busy = false;
+
+/* ---- Toasts ----------------------------------------------------------- */
+function toast(text, kind = 'err') {
+  const node = el('div', `toast ${kind}`);
+  node.append(el('span', null, text));
+  const close = el('button', null, '×');
+  close.setAttribute('aria-label', 'Dismiss');
+  close.onclick = () => node.remove();
+  node.append(close);
+  $('toasts').append(node);
+  if (kind !== 'err') setTimeout(() => node.remove(), 6000);
+}
+
+/* ---- API -------------------------------------------------------------- */
+async function api(path, options = {}) {
+  const res = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...options });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    (data.errors || [data.output || `Request failed (${res.status})`]).forEach((e) => toast(e));
+    return null;
+  }
+  return data;
+}
+
+/* ---- Banners ---------------------------------------------------------- */
+function banner(kind, title, body, command) {
+  const node = el('div', `banner ${kind}`);
+  const wrap = el('div', 'banner-body');
+  wrap.append(el('p', 'banner-title', title));
+  wrap.append(el('p', null, body));
+
+  if (command) {
+    const cmd = el('div', 'cmd');
+    cmd.append(el('code', null, command));
+    const copy = el('button', 'tiny', 'Copy');
+    copy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(command);
+        copy.textContent = 'Copied';
+      } catch {
+        copy.textContent = 'Select it';
+      }
+      setTimeout(() => { copy.textContent = 'Copy'; }, 2000);
+    };
+    cmd.append(copy);
+    wrap.append(cmd);
+  }
+
+  node.append(wrap);
+  return node;
+}
+
+function renderBanners(v) {
+  const host = $('banners');
+  host.innerHTML = '';
+
+  if (!v.helper_installed) {
+    host.append(banner(
+      'warn',
+      'Apply needs one-time setup',
+      'The helper that writes the Apache config and restarts the server is not installed yet. Run this once, then reload the page.',
+      `sudo ${v.app_dir}/install.sh`
+    ));
+  }
+
+  if (v.pending) {
+    const stopped = v.services.filter((s) => !s.enabled).length;
+    host.append(banner(
+      'info',
+      'Changes are not live yet',
+      stopped > 0
+        ? `Your edits are saved but Apache is still serving the previous config. ${stopped} service${stopped > 1 ? 's are' : ' is'} stopped and will stay unreachable until you apply.`
+        : 'Your edits are saved but Apache is still serving the previous config. Apply to restart it.'
+    ));
+  }
+}
+
+/* ---- Port rail --------------------------------------------------------- */
+function renderRail(v) {
+  const rail = $('rail');
+  rail.innerHTML = '';
+
+  for (const slot of v.rail) {
+    const li = el('li');
+    const seg = el('button', `seg ${slot.state}`);
+    seg.type = 'button';
+    seg.append(el('span', 'bar'));
+    seg.append(el('span', 'num', String(slot.port)));
+
+    if (slot.state === 'free') {
+      seg.title = `Port ${slot.port} is free — click to use it`;
+      seg.onclick = () => {
+        $('newPort').value = slot.port;
+        $('newWorktree').focus();
+      };
+    } else {
+      seg.title = `${slot.name} — ${slot.state}`;
+      seg.disabled = true;
+    }
+
+    li.append(seg);
+    rail.append(li);
+  }
+}
+
+/* ---- Service rows ------------------------------------------------------ */
+function renderService(s) {
+  const row = el('div', `svc ${s.enabled ? 'is-running' : 'is-stopped'}`);
+
+  const chip = el('div', 'chip');
+  const portInput = el('input');
+  portInput.type = 'number';
+  portInput.value = s.port;
+  portInput.setAttribute('aria-label', `Port for ${s.name}`);
+  chip.append(portInput, el('label', null, 'port'));
+
+  const meta = el('div', 'meta');
+  const top = el('div', 'meta-top');
+  top.append(el('span', 'name', s.name));
+  if (s.branch) top.append(el('span', 'branch', s.branch));
+  if (s.orphaned) top.append(el('span', 'flag', 'no folder'));
+
+  if (s.enabled) {
+    const link = el('a', null, s.url.replace('http://', ''));
+    link.href = s.url;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    top.append(link);
+  } else {
+    top.append(el('span', 'branch', 'stopped'));
+  }
+
+  meta.append(top);
+  meta.append(el('div', 'path', s.path));
+
+  const actions = el('div', 'actions');
+
+  const save = el('button', 'tiny', 'Save port');
+  save.disabled = true;
+  portInput.oninput = () => { save.disabled = Number(portInput.value) === s.port; };
+  save.onclick = async () => {
+    const data = await withBusy(save, () => api(`/api/services/${s.id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ port: Number(portInput.value), path: s.path }),
+    }));
+    if (!data) return;
+    if (data.warning) toast(data.warning, 'warn');
+    else toast(`${s.name} moved to port ${portInput.value}. Apply to restart Apache.`, 'ok');
+    render(data.view);
+  };
+
+  const toggle = el('button', 'tiny', s.enabled ? 'Stop' : 'Start');
+  toggle.title = s.enabled
+    ? 'Unbind this port and remove its vhost. The port stays reserved.'
+    : 'Bind this port again and restore its vhost.';
+  toggle.onclick = async () => {
+    const data = await withBusy(toggle, () => api(`/api/services/${s.id}/toggle`, { method: 'POST' }));
+    if (!data) return;
+    toast(`${s.name} ${s.enabled ? 'stopped' : 'started'}. Apply to restart Apache.`, 'ok');
+    render(data.view);
+  };
+
+  const del = el('button', 'tiny danger', 'Delete');
+  del.onclick = async () => {
+    if (!confirm(`Delete the Apache service for "${s.name}"?\n\nThe git worktree and its files stay where they are.`)) return;
+    const data = await withBusy(del, () => api(`/api/services/${s.id}`, { method: 'DELETE' }));
+    if (!data) return;
+    toast(`${s.name} deleted. Apply to restart Apache.`, 'ok');
+    render(data.view);
+  };
+
+  actions.append(save, toggle, del);
+  row.append(chip, meta, actions);
+  return row;
+}
+
+async function withBusy(button, fn) {
+  if (busy) return null;
+  busy = true;
+  const label = button.textContent;
+  button.disabled = true;
+  button.textContent = '…';
+  try {
+    return await fn();
+  } finally {
+    busy = false;
+    button.disabled = false;
+    button.textContent = label;
+  }
+}
+
+/* ---- Render ------------------------------------------------------------ */
+function render(v) {
+  view = v;
+
+  if (document.activeElement !== $('hostIp')) $('hostIp').value = v.host_ip;
+
+  renderRail(v);
+  renderBanners(v);
+
+  const host = $('services');
+  host.innerHTML = '';
+
+  if (v.services.length === 0) {
+    const empty = el('div', 'empty');
+    empty.append(el('strong', null, 'No worktree is being served yet'));
+    empty.append(el('span', null, 'Pick a worktree below and give it a port.'));
+    host.append(empty);
+  } else {
+    v.services.forEach((s) => host.append(renderService(s)));
+  }
+
+  const select = $('newWorktree');
+  select.innerHTML = '';
+  if (v.available.length === 0) {
+    select.append(new Option('Every worktree already has a port', ''));
+    $('addBtn').disabled = true;
+    $('newPort').disabled = true;
+    $('addHint').textContent = 'Create a git worktree to add another preview.';
+  } else {
+    $('addBtn').disabled = false;
+    $('newPort').disabled = false;
+    for (const w of v.available) {
+      select.append(new Option(`${w.name} — ${w.branch || 'detached'}`, JSON.stringify(w)));
+    }
+    $('addHint').textContent = `${v.available.length} worktree${v.available.length > 1 ? 's have' : ' has'} no port yet.`;
+  }
+  if (document.activeElement !== $('newPort')) $('newPort').value = v.next_port;
+
+  const apply = $('applyBtn');
+  apply.disabled = !v.pending;
+  apply.textContent = v.pending ? 'Apply changes' : 'Nothing to apply';
+  $('pendingNote').textContent = v.pending
+    ? 'Apache restarts when you apply.'
+    : 'Apache matches your configuration.';
+}
+
+/* ---- Actions ----------------------------------------------------------- */
+$('addBtn').onclick = async () => {
+  const raw = $('newWorktree').value;
+  if (!raw) return;
+  const { name, path } = JSON.parse(raw);
+  const data = await withBusy($('addBtn'), () => api('/api/services', {
+    method: 'POST',
+    body: JSON.stringify({ name, path, port: Number($('newPort').value) }),
+  }));
+  if (!data) return;
+  if (data.warning) toast(data.warning, 'warn');
+  else toast(`${name} added on port ${$('newPort').value}. Apply to restart Apache.`, 'ok');
+  render(data.view);
+};
+
+$('saveIp').onclick = async () => {
+  const data = await withBusy($('saveIp'), () => api('/api/host-ip', {
+    method: 'POST',
+    body: JSON.stringify({ host_ip: $('hostIp').value }),
+  }));
+  if (!data) return;
+  toast('Host address saved.', 'ok');
+  render(data);
+};
+
+$('previewBtn').onclick = async () => {
+  const pre = $('preview');
+  if (!pre.classList.contains('hidden')) {
+    pre.classList.add('hidden');
+    $('previewBtn').textContent = 'Preview config';
+    return;
+  }
+  const data = await api('/api/preview');
+  if (!data) return;
+  pre.textContent = data.config;
+  pre.classList.remove('hidden');
+  $('previewBtn').textContent = 'Hide config';
+};
+
+$('applyBtn').onclick = async () => {
+  const out = $('applyOut');
+  const data = await withBusy($('applyBtn'), async () => {
+    const res = await fetch('/api/apply', { method: 'POST' });
+    return res.json().catch(() => ({ ok: false, output: 'The server sent a response we could not read.' }));
+  });
+  if (!data) return;
+
+  out.textContent = data.output || '';
+  out.classList.remove('hidden');
+  toast(
+    data.ok ? 'Apache restarted. Your ports are live.' : 'Apply failed. The previous config was restored.',
+    data.ok ? 'ok' : 'err'
+  );
+  if (data.view) render(data.view);
+  else refresh();
+};
+
+/* ---- Polling ----------------------------------------------------------- */
+async function refresh() {
+  if (busy) return;
+  const data = await api('/api/state');
+  if (data) render(data);
+}
+
+refresh();
+setInterval(refresh, 15000);
+</script>
+</body>
+</html>

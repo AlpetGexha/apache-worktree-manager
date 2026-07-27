@@ -1,0 +1,70 @@
+#!/bin/bash
+#
+# Privileged half of worktree-manager. Installed to /usr/local/bin/ and granted
+# a single NOPASSWD sudoers rule.
+#
+# Takes no arguments: every path below is hardcoded, so nothing user-controlled
+# crosses the privilege boundary. Reads the staged config the app wrote as the
+# normal user, installs it, and restarts Apache — rolling back if the config
+# does not pass Apache's own syntax check.
+
+set -uo pipefail
+
+STAGED="/opt/lampp/htdocs/enginepro/.claude/worktree-manager/generated/httpd-worktrees.conf"
+TARGET="/opt/lampp/etc/extra/httpd-worktrees.conf"
+BACKUP_DIR="/opt/lampp/etc/extra/worktree-manager-backups"
+APACHECTL="/opt/lampp/bin/apachectl"
+
+if [ ! -f "$STAGED" ]; then
+    echo "ERROR: staged config not found at $STAGED"
+    exit 1
+fi
+
+if [ ! -x "$APACHECTL" ]; then
+    echo "ERROR: apachectl not found at $APACHECTL"
+    exit 1
+fi
+
+mkdir -p "$BACKUP_DIR"
+BACKUP="$BACKUP_DIR/httpd-worktrees.conf.$(date +%Y%m%d-%H%M%S)"
+
+if [ -f "$TARGET" ]; then
+    cp -p "$TARGET" "$BACKUP"
+    echo "Backed up current config to $BACKUP"
+fi
+
+cp "$STAGED" "$TARGET"
+chown root:root "$TARGET"
+chmod 644 "$TARGET"
+
+echo "--- apachectl -t ---"
+if ! "$APACHECTL" -t 2>&1; then
+    echo "--- CONFIG TEST FAILED: rolling back ---"
+    if [ -f "$BACKUP" ]; then
+        cp -p "$BACKUP" "$TARGET"
+        echo "Restored previous config. Apache was NOT restarted."
+    else
+        rm -f "$TARGET"
+        echo "No previous config existed; removed the bad file."
+    fi
+    exit 2
+fi
+
+# A hard restart is required: Apache does not re-read Listen directives on a
+# graceful reload, and this file owns every worktree Listen line.
+echo "--- apachectl -k restart ---"
+if ! "$APACHECTL" -k restart 2>&1; then
+    echo "--- RESTART FAILED: rolling back ---"
+    if [ -f "$BACKUP" ]; then
+        cp -p "$BACKUP" "$TARGET"
+        "$APACHECTL" -k restart 2>&1
+        echo "Restored previous config and restarted Apache with it."
+    fi
+    exit 3
+fi
+
+# Keep the last 20 backups.
+ls -1t "$BACKUP_DIR"/httpd-worktrees.conf.* 2>/dev/null | tail -n +21 | xargs -r rm -f
+
+echo "APPLIED OK"
+exit 0
