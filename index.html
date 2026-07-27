@@ -494,6 +494,18 @@ function renderBanners(v) {
     ));
   }
 
+  if (v.stale && v.stale.length > 0) {
+    const names = v.stale.map((w) => w.name).join(', ');
+    host.append(banner(
+      'warn',
+      v.stale.length === 1 ? 'A deleted worktree is still registered'
+                           : `${v.stale.length} deleted worktrees are still registered`,
+      `git still tracks ${names} even though the folder is gone — deleting it by hand leaves the entry behind. `
+      + 'Prune it to free the name and its branch.',
+      'git -C ' + (v.repo_root || '.') + ' worktree prune'
+    ));
+  }
+
   if (!v.helper_installed) {
     host.append(banner(
       'warn',

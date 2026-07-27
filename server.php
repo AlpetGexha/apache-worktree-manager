@@ -87,10 +87,47 @@ function wm_git_worktrees(array $config): array
             continue;
         }
 
+        // A worktree whose folder is gone cannot be served, and offering it
+        // would produce an Add that fails with "path does not exist".
+        if ($worktree['prunable'] || ! is_dir($path)) {
+            continue;
+        }
+
         $map[$path] = $worktree['branch'];
     }
 
     return $map;
+}
+
+/**
+ * Worktrees git still tracks whose folder has been deleted.
+ *
+ * @return list<array{name: string, path: string, branch: string}>
+ */
+function wm_stale_worktrees(array $config): array
+{
+    if ($config['repo_root'] === null) {
+        return [];
+    }
+
+    $output = (string) @shell_exec(
+        'git -C '.escapeshellarg((string) $config['repo_root']).' worktree list --porcelain 2>/dev/null'
+    );
+
+    $stale = [];
+    foreach (wm_parse_worktrees($output) as $worktree) {
+        $path = rtrim($worktree['path'], '/');
+
+        if ($worktree['prunable'] || ! is_dir($path)) {
+            $stale[] = [
+                'name' => $worktree['name'],
+                'path' => $path,
+                'branch' => $worktree['branch'],
+            ];
+        }
+    }
+
+    return $stale;
 }
 
 /**
@@ -180,11 +217,13 @@ function wm_build_view(array $state, array $config): array
         'available' => $available,
         'branches' => wm_branch_choices($config),
         'worktree_dir' => $config['worktree_dir'],
+        'repo_root' => $config['repo_root'],
         'next_port' => wm_next_free_port($state['services'], (int) $config['port_start'], (int) $config['port_end']),
         'pending' => wm_has_pending_changes($state, $config),
         'helper_installed' => is_executable((string) $config['helper_path']),
         'install_command' => 'sudo '.$config['app_dir'].'/install.sh',
         'problems' => wm_config_problems($config),
+        'stale' => wm_stale_worktrees($config),
         'rail' => wm_build_rail($view, $config),
     ];
 }

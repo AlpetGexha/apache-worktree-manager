@@ -232,7 +232,11 @@ function wm_slug(string $name): string
 /**
  * Parse `git worktree list --porcelain` output.
  *
- * @return list<array{path: string, branch: string, name: string}>
+ * Deleting a worktree's folder without `git worktree remove` leaves the entry
+ * in place, marked prunable. Such a worktree cannot be served — its files are
+ * gone — so the flag is carried through rather than dropped.
+ *
+ * @return list<array{path: string, branch: string, name: string, prunable: bool}>
  */
 function wm_parse_worktrees(string $porcelain): array
 {
@@ -255,10 +259,13 @@ function wm_parse_worktrees(string $porcelain): array
             $current['path'] = substr($line, 9);
             $current['name'] = basename($current['path']);
             $current['branch'] = '';
+            $current['prunable'] = false;
         } elseif (str_starts_with($line, 'branch ')) {
             $current['branch'] = preg_replace('#^refs/heads/#', '', substr($line, 7)) ?? '';
         } elseif ($line === 'detached') {
             $current['branch'] = '(detached)';
+        } elseif ($line === 'prunable' || str_starts_with($line, 'prunable ')) {
+            $current['prunable'] = true;
         }
     }
 

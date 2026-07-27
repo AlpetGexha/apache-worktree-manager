@@ -115,6 +115,27 @@ check('handles a missing trailing blank line', function () {
     assertSame(1, count($result));
     assertSame('main', $result[0]['branch']);
 });
+check('marks a worktree prunable when git says so', function () {
+    // Deleting the folder by hand leaves the entry behind, flagged like this.
+    $result = wm_parse_worktrees(
+        "worktree /a\nbranch refs/heads/gone\nprunable gitdir file points to non-existent location\n"
+    );
+    assertSame(true, $result[0]['prunable']);
+    assertSame('gone', $result[0]['branch'], 'the branch is still reported');
+});
+check('marks prunable with no reason given', fn () => assertSame(
+    true,
+    wm_parse_worktrees("worktree /a\nprunable\n")[0]['prunable']
+));
+check('a healthy worktree is not prunable', fn () => assertSame(
+    false,
+    wm_parse_worktrees("worktree /a\nbranch refs/heads/main\n")[0]['prunable']
+));
+check('the flag does not leak to the next worktree', function () {
+    $result = wm_parse_worktrees("worktree /a\nprunable\n\nworktree /b\nbranch refs/heads/ok\n");
+    assertSame(true, $result[0]['prunable']);
+    assertSame(false, $result[1]['prunable']);
+});
 
 group('wm_is_safe_for_config');
 check('accepts an ordinary path', fn () => assertSame(true, wm_is_safe_for_config('/var/www/my-app')));

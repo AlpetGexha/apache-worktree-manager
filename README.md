@@ -281,6 +281,18 @@ includes Apache's own error message.
 behind it is erroring. Check that worktree's own logs; the vhost's error log is
 `worktree-<slug>-error_log` in your Apache log directory.
 
+**A deleted worktree still shows as available** — deleting the folder by hand
+leaves git's entry behind, flagged `prunable`. Worktrees in that state are no
+longer offered, and a banner gives you the command:
+
+```bash
+git worktree prune
+```
+
+Using `git worktree remove <path>` instead of `rm -rf` avoids this. Note that a
+prunable entry still holds its branch, so the branch will not reappear in the
+create picker until you prune.
+
 **A worktree does not appear in the dropdown** — it only lists worktrees that
 `git worktree list` reports for `repo_root`, excluding the main checkout. Run
 `php bin/doctor.php` to see what git reports.
