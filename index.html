@@ -242,6 +242,15 @@
   }
   .field input { width: 100%; font-family: var(--mono); font-size: .84rem; }
 
+  .branch-state {
+    display: flex; align-items: center; gap: .45rem;
+    font-size: .82rem; color: var(--ink-2); margin: 0 0 .8rem; min-height: 1.25rem;
+  }
+  .branch-state .dot { width: .5rem; height: .5rem; margin: 0; }
+  .branch-state .dot.new { background: var(--action); }
+  .branch-state .dot.existing { background: var(--running); }
+  .branch-state code { font-family: var(--mono); font-size: .8rem; color: var(--ink); }
+
   .opts { display: flex; gap: .5rem 1.1rem; flex-wrap: wrap; margin-bottom: .85rem; }
   .opts label {
     display: flex; align-items: center; gap: .4rem;
@@ -349,8 +358,9 @@
         </label>
       </div>
 
+      <p class="branch-state" id="mkState"></p>
+
       <div class="opts">
-        <label><input type="checkbox" id="mkNew" checked> Create the branch</label>
         <label><input type="checkbox" id="mkEnv" checked> Copy <code>.env</code></label>
         <label><input type="checkbox" id="mkComposer" checked> <code>composer install</code></label>
         <label><input type="checkbox" id="mkKey"> <code>artisan key:generate</code></label>
@@ -717,10 +727,24 @@ $('applyBtn').onclick = async () => {
 };
 
 /* ---- Worktree command builder ------------------------------------------ */
-const makerInputs = ['mkBranch', 'mkDir', 'mkNew', 'mkEnv', 'mkComposer', 'mkKey', 'mkNpm'];
+const makerInputs = ['mkBranch', 'mkDir', 'mkEnv', 'mkComposer', 'mkKey', 'mkNpm'];
 let makerTimer = null;
 let currentCommand = '';
 
+function setBranchState(kind, text, branch) {
+  const node = $('mkState');
+  node.innerHTML = '';
+  if (!kind) { node.textContent = text || ''; return; }
+
+  const dot = el('span', `dot ${kind}`);
+  node.append(dot, document.createTextNode(text));
+  if (branch) {
+    node.append(' ', el('code', null, branch));
+  }
+}
+
+// Errors are shown inline here rather than as toasts: the command rebuilds on
+// every keystroke, so half-typed names would fire a toast per character.
 async function buildCommand() {
   const branch = $('mkBranch').value.trim();
   const code = $('mkCmd');
@@ -729,26 +753,35 @@ async function buildCommand() {
   if (!branch) {
     currentCommand = '';
     code.textContent = 'Enter a branch name.';
+    setBranchState(null, '');
     note.textContent = '';
     return;
   }
 
-  const data = await api('/api/worktree-command', {
-    method: 'POST',
-    body: JSON.stringify({
-      branch,
-      dir: $('mkDir').value.trim(),
-      new_branch: $('mkNew').checked,
-      env: $('mkEnv').checked,
-      composer: $('mkComposer').checked,
-      key: $('mkKey').checked,
-      npm: $('mkNpm').checked,
-    }),
-  });
+  let res;
+  try {
+    res = await fetch('/api/worktree-command', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(token ? { 'X-WM-Token': token } : {}) },
+      body: JSON.stringify({
+        branch,
+        dir: $('mkDir').value.trim(),
+        env: $('mkEnv').checked,
+        composer: $('mkComposer').checked,
+        key: $('mkKey').checked,
+        npm: $('mkNpm').checked,
+      }),
+    });
+  } catch {
+    return;
+  }
 
-  if (!data) {
+  const data = await res.json().catch(() => ({}));
+
+  if (!res.ok) {
     currentCommand = '';
-    code.textContent = 'Fix the branch or folder name above.';
+    code.textContent = '—';
+    setBranchState(null, (data.errors || ['That will not work.'])[0]);
     note.textContent = '';
     return;
   }
@@ -756,6 +789,13 @@ async function buildCommand() {
   currentCommand = data.command;
   code.textContent = data.command;
   $('mkDir').placeholder = data.dir;
+
+  setBranchState(
+    data.branch_exists ? 'existing' : 'new',
+    data.branch_exists ? 'Existing branch — it will be checked out into the worktree'
+                       : 'New branch — it will be created from HEAD',
+  );
+
   note.textContent = $('mkEnv').checked
     ? 'Copying .env keeps the parent database. Adding a port here rewrites APP_URL for you.'
     : 'Remember the worktree needs its own .env before Laravel will boot.';

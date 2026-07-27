@@ -550,6 +550,29 @@ function wm_is_safe_dirname(string $dir): bool
 }
 
 /**
+ * Work out how `git worktree add` must treat a branch.
+ *
+ * Whether -b is correct is decided entirely by whether the branch already
+ * exists, so this is derived rather than asked. Getting it wrong is a hard
+ * failure either way: -b on an existing branch is "a branch named X already
+ * exists", and omitting it for a name git has never seen cannot resolve.
+ *
+ * @param  list<string>  $localBranches  Every local branch name
+ * @param  list<string>  $checkedOut  Branches already in a worktree
+ * @return array{exists: bool, checked_out: bool, create: bool}
+ */
+function wm_resolve_branch_mode(string $branch, array $localBranches, array $checkedOut): array
+{
+    $exists = in_array($branch, $localBranches, true);
+
+    return [
+        'exists' => $exists,
+        'checked_out' => in_array($branch, $checkedOut, true),
+        'create' => ! $exists,
+    ];
+}
+
+/**
  * Build the shell command that creates a worktree and prepares it for serving.
  *
  * This tool does not run it — creating worktrees stays in the user's hands. The

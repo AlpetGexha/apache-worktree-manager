@@ -444,6 +444,43 @@ check('honours a custom worktree_dir', fn () => assertContains(
     wm_worktree_command('x', 'feat', false, [], testConfig(['repo_root' => '/srv/app', 'worktree_dir' => 'trees/']))
 ));
 
+group('wm_resolve_branch_mode');
+$localBranches = ['develop', 'feature/existing', 'feature/parked'];
+$inWorktrees = ['develop'];
+check('an unknown branch is created with -b', function () use ($localBranches, $inWorktrees) {
+    $mode = wm_resolve_branch_mode('feature/brand-new', $localBranches, $inWorktrees);
+    assertSame(false, $mode['exists']);
+    assertSame(true, $mode['create']);
+    assertSame(false, $mode['checked_out']);
+});
+check('an existing branch is checked out, not created', function () use ($localBranches, $inWorktrees) {
+    $mode = wm_resolve_branch_mode('feature/existing', $localBranches, $inWorktrees);
+    assertSame(true, $mode['exists']);
+    assertSame(false, $mode['create'], 'must not pass -b for an existing branch');
+});
+check('a branch already in a worktree is flagged', function () use ($localBranches, $inWorktrees) {
+    $mode = wm_resolve_branch_mode('develop', $localBranches, $inWorktrees);
+    assertSame(true, $mode['checked_out']);
+    assertSame(false, $mode['create']);
+});
+check('matching is exact, not a prefix', function () use ($localBranches, $inWorktrees) {
+    assertSame(true, wm_resolve_branch_mode('feature/exist', $localBranches, $inWorktrees)['create']);
+});
+check('the resolved mode drives the command', function () use ($localBranches, $inWorktrees) {
+    $cfg = testConfig(['repo_root' => '/srv/app']);
+    $existing = wm_resolve_branch_mode('feature/existing', $localBranches, $inWorktrees);
+    $fresh = wm_resolve_branch_mode('feature/new', $localBranches, $inWorktrees);
+
+    assertContains(
+        'git worktree add .worktrees/x feature/existing',
+        wm_worktree_command('feature/existing', 'x', $existing['create'], [], $cfg)
+    );
+    assertContains(
+        'git worktree add .worktrees/x -b feature/new',
+        wm_worktree_command('feature/new', 'x', $fresh['create'], [], $cfg)
+    );
+});
+
 group('wm_available_branches');
 $branchList = "develop\nmain\nfeature/a\nfeature/b\n";
 check('excludes branches already checked out', fn () => assertSame(

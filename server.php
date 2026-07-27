@@ -103,8 +103,26 @@ function wm_git_worktrees(array $config): array
  */
 function wm_branch_choices(array $config): array
 {
+    ['available' => $available] = wm_branch_state($config);
+
+    return $available;
+}
+
+/**
+ * Local branches, which are checked out, and which are free for a new worktree.
+ *
+ * @return array{local: list<string>, checked_out: list<string>, available: list<string>}
+ */
+function wm_branch_state(array $config): array
+{
+    static $cache = null;
+
+    if ($cache !== null) {
+        return $cache;
+    }
+
     if ($config['repo_root'] === null) {
-        return [];
+        return $cache = ['local' => [], 'checked_out' => [], 'available' => []];
     }
 
     $repo = escapeshellarg((string) $config['repo_root']);
@@ -118,7 +136,13 @@ function wm_branch_choices(array $config): array
     $format = escapeshellarg('--format=%(refname:short)');
     $output = (string) @shell_exec("git -C $repo branch $format 2>/dev/null");
 
-    return wm_available_branches($output, $checkedOut);
+    $local = array_values(array_filter(array_map('trim', explode("\n", $output))));
+
+    return $cache = [
+        'local' => $local,
+        'checked_out' => $checkedOut,
+        'available' => wm_available_branches($output, $checkedOut),
+    ];
 }
 
 /**
@@ -492,11 +516,22 @@ switch (true) {
             wm_json(['errors' => $errors], 422);
         }
 
+        // Derived, never taken from the client: -b is right only for a branch
+        // that does not exist yet, and wrong for one that does.
+        $branchState = wm_branch_state($config);
+        $mode = wm_resolve_branch_mode($branch, $branchState['local'], $branchState['checked_out']);
+
+        if ($mode['checked_out']) {
+            wm_json(['errors' => [
+                sprintf('"%s" is already checked out in another worktree. Git allows a branch in only one.', $branch),
+            ]], 422);
+        }
+
         wm_json([
             'command' => wm_worktree_command(
                 $branch,
                 $dir,
-                (bool) ($input['new_branch'] ?? true),
+                $mode['create'],
                 [
                     'env' => (bool) ($input['env'] ?? false),
                     'composer' => (bool) ($input['composer'] ?? false),
@@ -506,6 +541,7 @@ switch (true) {
                 $config
             ),
             'dir' => $dir,
+            'branch_exists' => $mode['exists'],
         ]);
 
         // no break

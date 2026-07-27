@@ -92,10 +92,18 @@ cd /var/www/my-project && \
   npm --prefix .worktrees/checkout-redesign run build
 ```
 
-The branch field lists every local branch that is not already checked out, since
-git will not put one branch in two worktrees. The folder name is derived from
-the branch unless you override it. Steps are chained with `&&`, so a failure
-stops the rest.
+**Whether `-b` appears is worked out for you.** Type a name git has never seen
+and the command creates the branch; pick an existing one and it checks that
+branch out instead. Getting this wrong fails either way — `-b` on an existing
+branch is `fatal: a branch named 'x' already exists` — so it is derived rather
+than left as a checkbox. The line under the fields tells you which case you are
+in.
+
+The branch list offers every local branch that is not already checked out, since
+git will not put one branch in two worktrees; naming one that is gets you a
+clear error instead of a command that cannot work. The folder name is derived
+from the branch unless you override it. Steps are chained with `&&`, so a
+failure stops the rest.
 
 Copying `.env` keeps the parent's database — change `DB_DATABASE` afterwards if
 you want the worktree isolated. `APP_URL` you can leave alone: assigning a port
