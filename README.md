@@ -247,6 +247,19 @@ non-zero on failure, so it drops straight into CI.
 **"Apply needs one-time setup"** — `install.sh` has not been run. The banner has
 the exact command.
 
+**"sudo: a password is required"** — the helper is installed, but the sudoers
+rule names a different account than the one running the app. `install.sh` grants
+it to whoever invoked it, which is not always who starts the server. Either start
+the app as that user, or grant the current one:
+
+```bash
+sudo ./install.sh --user "$(id -un)"      # or --user alice,deploy for several
+```
+
+Never put a sudo password in a config file to work around this. The rule exists
+precisely so no password is needed, and a plaintext root password readable by
+the web app would be worth more than everything this tool guards.
+
 **Apply fails and says it rolled back** — Apache rejected the generated config
 and your previous one was restored, so nothing is broken. The helper's output
 includes Apache's own error message.

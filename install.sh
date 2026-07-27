@@ -21,8 +21,32 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 [ -f "$TEMPLATE" ] || die "helper template missing at $TEMPLATE"
 command -v php >/dev/null 2>&1 || die "php not found on PATH"
 
+# Who gets the NOPASSWD rule. Defaults to whoever invoked sudo, but the app may
+# well run as a different account — a shared dev box, a systemd unit, or simply
+# a second login. Pass --user to name them explicitly; several are allowed.
+#
+#     sudo ./install.sh --user alice
+#     sudo ./install.sh --user alice,deploy
+GRANT_USERS="${WM_SUDO_USER:-}"
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --user) GRANT_USERS="${2:-}"; shift 2 ;;
+        --user=*) GRANT_USERS="${1#--user=}"; shift ;;
+        -h|--help)
+            echo "usage: sudo $0 [--user USER[,USER...]]"
+            exit 0 ;;
+        *) die "unknown argument: $1" ;;
+    esac
+done
+
 RUN_AS_USER="${SUDO_USER:-$(logname 2>/dev/null || true)}"
-[ -n "$RUN_AS_USER" ] || die "could not determine which user to grant sudo to; set SUDO_USER"
+[ -n "$GRANT_USERS" ] || GRANT_USERS="$RUN_AS_USER"
+[ -n "$GRANT_USERS" ] || die "could not determine which user to grant sudo to; pass --user"
+
+for u in ${GRANT_USERS//,/ }; do
+    id "$u" >/dev/null 2>&1 || die "no such user: $u"
+done
 
 # Resolve config as the invoking user so their config.php and environment win.
 eval "$(sudo -u "$RUN_AS_USER" php "$APP_DIR/bin/dump-config.php")" \
@@ -44,7 +68,7 @@ echo "  managed conf  $WM_MANAGED_CONF"
 echo "  main conf     ${WM_MAIN_CONF:-(none)}"
 echo "  helper        $WM_HELPER_PATH"
 echo "  ports         $WM_PORT_START-$WM_PORT_END"
-echo "  sudo user     $RUN_AS_USER"
+echo "  sudo users    $GRANT_USERS"
 echo
 
 echo "==> Baking paths into the helper"
@@ -64,9 +88,12 @@ bash -n "$TMP_HELPER" || die "generated helper is not valid bash"
 echo "==> Installing helper to $WM_HELPER_PATH"
 install -o root -g root -m 0755 "$TMP_HELPER" "$WM_HELPER_PATH"
 
-echo "==> Granting $RUN_AS_USER NOPASSWD on $WM_HELPER_PATH"
+echo "==> Granting NOPASSWD on $WM_HELPER_PATH to: $GRANT_USERS"
 SUDOERS="/etc/sudoers.d/worktree-manager"
-printf '%s ALL=(root) NOPASSWD: %s\n' "$RUN_AS_USER" "$WM_HELPER_PATH" > "$SUDOERS"
+: > "$SUDOERS"
+for u in ${GRANT_USERS//,/ }; do
+    printf '%s ALL=(root) NOPASSWD: %s\n' "$u" "$WM_HELPER_PATH" >> "$SUDOERS"
+done
 chmod 0440 "$SUDOERS"
 
 if command -v visudo >/dev/null 2>&1 && ! visudo -c -f "$SUDOERS" >/dev/null 2>&1; then

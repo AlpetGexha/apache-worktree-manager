@@ -280,14 +280,46 @@ function wm_port_is_ours(int $port, array $config): bool
     return false;
 }
 
+/**
+ * The account this process runs as, for diagnosing sudo failures.
+ */
+function wm_process_user(): string
+{
+    if (function_exists('posix_geteuid')) {
+        $info = posix_getpwuid(posix_geteuid());
+
+        if (is_array($info) && isset($info['name'])) {
+            return (string) $info['name'];
+        }
+    }
+
+    return trim((string) @shell_exec('id -un 2>/dev/null')) ?: 'unknown';
+}
+
 /** @return array{0: int, 1: string} exit code, combined output */
 function wm_run_apply(array $config): array
 {
     $output = [];
     $exitCode = 0;
     exec('sudo -n '.escapeshellarg((string) $config['helper_path']).' 2>&1', $output, $exitCode);
+    $text = implode("\n", $output);
 
-    return [$exitCode, implode("\n", $output)];
+    // "a password is required" almost always means the sudoers rule names a
+    // different account than the one serving this app — install.sh grants it to
+    // whoever ran it, which is not necessarily who starts the app.
+    if ($exitCode !== 0 && str_contains($text, 'password is required')) {
+        $user = wm_process_user();
+
+        $text .= "\n\n"
+            ."This app is running as '$user', and the sudoers rule does not cover that account.\n"
+            ."install.sh grants it to whoever ran it, which may have been someone else.\n\n"
+            ."Fix it either way:\n"
+            ."  - start the app as the user you installed with, or\n"
+            ."  - grant this one too:  sudo ".$config['app_dir']."/install.sh --user $user\n\n"
+            .'Do not put a sudo password in a config file; the rule exists so none is needed.';
+    }
+
+    return [$exitCode, $text];
 }
 
 // ---------------------------------------------------------------------------
