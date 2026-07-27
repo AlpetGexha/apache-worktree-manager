@@ -565,6 +565,7 @@ switch (true) {
                 $dir,
                 $mode['create'],
                 [
+                    'dirs' => (bool) ($input['dirs'] ?? false),
                     'env' => (bool) ($input['env'] ?? false),
                     'composer' => (bool) ($input['composer'] ?? false),
                     'key' => (bool) ($input['key'] ?? false),

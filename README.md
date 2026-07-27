@@ -85,6 +85,8 @@ worktree needs, and copy the result:
 ```bash
 cd /var/www/my-project && \
   git worktree add .worktrees/checkout-redesign -b feature/checkout-redesign && \
+  mkdir -p .worktrees/checkout-redesign/bootstrap/cache ... && \
+  chmod -R 777 .worktrees/checkout-redesign/bootstrap/cache ... && \
   cp .env .worktrees/checkout-redesign/.env && \
   composer install --working-dir=.worktrees/checkout-redesign && \
   php .worktrees/checkout-redesign/artisan key:generate && \
@@ -104,6 +106,15 @@ git will not put one branch in two worktrees; naming one that is gets you a
 clear error instead of a command that cannot work. The folder name is derived
 from the branch unless you override it. Steps are chained with `&&`, so a
 failure stops the rest.
+
+**Create writable dirs** covers a trap specific to worktrees. Directories a
+project ignores outright — Laravel's `bootstrap/cache` and
+`storage/framework/cache/data` — are not in the index, so `git worktree add`
+never creates them. `composer install` then fails on its own post-autoload-dump
+hook with *"The bootstrap/cache directory must be present and writable"*. The
+step runs before composer for exactly that reason, and chmods the directories
+because Apache usually runs as its own account. Set `writable_dirs` and
+`writable_mode` for a different framework, or `writable_dirs => []` to skip it.
 
 Copying `.env` keeps the parent's database — change `DB_DATABASE` afterwards if
 you want the worktree isolated. `APP_URL` you can leave alone: assigning a port
@@ -144,6 +155,8 @@ built-in defaults  ->  auto-detection  ->  config.php  ->  environment
 | `docroot_suffix` | `public` | Subdirectory Apache serves (`web`, or `''`) |
 | `server_name_pattern` | `worktree-%s.local` | `ServerName`; `%s` is the slug |
 | `worktree_dir` | `.worktrees` | Where the create command puts new worktrees |
+| `writable_dirs` | Laravel's set | Dirs a fresh worktree needs but git ignores |
+| `writable_mode` | `777` | Mode applied to those dirs |
 | `bind` | `0.0.0.0` | Interface the app listens on |
 | `port` | `9999` | Port the app listens on |
 | `auth_token` | none | Shared secret; see Security |

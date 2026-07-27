@@ -420,6 +420,34 @@ check('adds the .env copy', fn () => assertContains(
     'cp .env .worktrees/feat/.env',
     wm_worktree_command('x', 'feat', true, ['env' => true], $mkCfg)
 ));
+check('creates the writable directories', function () use ($mkCfg) {
+    $cmd = wm_worktree_command('x', 'feat', true, ['dirs' => true], $mkCfg);
+    assertContains('mkdir -p .worktrees/feat/bootstrap/cache', $cmd);
+    assertContains('.worktrees/feat/storage/framework/cache/data', $cmd);
+    assertContains('chmod -R 777 .worktrees/feat/bootstrap/cache', $cmd);
+});
+check('creates directories before composer runs', function () use ($mkCfg) {
+    // composer's post-autoload-dump hook runs artisan, which needs bootstrap/cache.
+    $cmd = wm_worktree_command('x', 'feat', true, ['dirs' => true, 'composer' => true], $mkCfg);
+    assertSame(true, strpos($cmd, 'mkdir -p') < strpos($cmd, 'composer install'));
+});
+check('honours a custom writable_dirs list', function () {
+    $cmd = wm_worktree_command('x', 'feat', true, ['dirs' => true], testConfig([
+        'repo_root' => '/srv/app',
+        'writable_dirs' => ['var/cache'],
+        'writable_mode' => '775',
+    ]));
+    assertContains('mkdir -p .worktrees/feat/var/cache', $cmd);
+    assertContains('chmod -R 775 .worktrees/feat/var/cache', $cmd);
+    assertSame(false, str_contains($cmd, 'bootstrap'));
+});
+check('skips the step when writable_dirs is empty', function () {
+    $cmd = wm_worktree_command('x', 'feat', true, ['dirs' => true], testConfig([
+        'repo_root' => '/srv/app',
+        'writable_dirs' => [],
+    ]));
+    assertSame(false, str_contains($cmd, 'mkdir'));
+});
 check('adds composer install', fn () => assertContains(
     'composer install --working-dir=.worktrees/feat',
     wm_worktree_command('x', 'feat', true, ['composer' => true], $mkCfg)
@@ -435,7 +463,7 @@ check('adds npm install and build', function () use ($mkCfg) {
 });
 check('omits every unselected step', function () use ($mkCfg) {
     $cmd = wm_worktree_command('x', 'feat', true, [], $mkCfg);
-    foreach (['cp .env', 'composer', 'npm', 'artisan'] as $absent) {
+    foreach (['cp .env', 'composer', 'npm', 'artisan', 'mkdir'] as $absent) {
         assertSame(false, str_contains($cmd, $absent), $absent);
     }
 });

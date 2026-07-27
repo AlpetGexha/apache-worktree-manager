@@ -361,6 +361,9 @@
       <p class="branch-state" id="mkState"></p>
 
       <div class="opts">
+        <label title="git skips these because the project ignores them, and composer's artisan hook fails without bootstrap/cache">
+          <input type="checkbox" id="mkDirs" checked> Create writable dirs
+        </label>
         <label><input type="checkbox" id="mkEnv" checked> Copy <code>.env</code></label>
         <label><input type="checkbox" id="mkComposer" checked> <code>composer install</code></label>
         <label><input type="checkbox" id="mkKey"> <code>artisan key:generate</code></label>
@@ -727,7 +730,7 @@ $('applyBtn').onclick = async () => {
 };
 
 /* ---- Worktree command builder ------------------------------------------ */
-const makerInputs = ['mkBranch', 'mkDir', 'mkEnv', 'mkComposer', 'mkKey', 'mkNpm'];
+const makerInputs = ['mkBranch', 'mkDir', 'mkDirs', 'mkEnv', 'mkComposer', 'mkKey', 'mkNpm'];
 let makerTimer = null;
 let currentCommand = '';
 
@@ -766,6 +769,7 @@ async function buildCommand() {
       body: JSON.stringify({
         branch,
         dir: $('mkDir').value.trim(),
+        dirs: $('mkDirs').checked,
         env: $('mkEnv').checked,
         composer: $('mkComposer').checked,
         key: $('mkKey').checked,

@@ -33,6 +33,25 @@ function wm_default_config(): array
         'port' => 9999,
         'auth_token' => null,
         'worktree_dir' => '.worktrees',
+
+        /*
+         * Directories a fresh worktree needs but git will not bring across,
+         * because the project ignores them outright. Laravel's defaults; set to
+         * an empty array for a project that needs none.
+         */
+        'writable_dirs' => [
+            'bootstrap/cache',
+            'storage/framework/cache/data',
+            'storage/framework/sessions',
+            'storage/framework/views',
+            'storage/logs',
+        ],
+
+        /*
+         * Mode applied to those directories. Apache usually runs as its own
+         * account, so the checkout's owner alone is rarely enough.
+         */
+        'writable_mode' => '777',
     ];
 }
 
@@ -142,9 +161,16 @@ function wm_config(?string $appDir = null): array
 
     foreach (array_keys(wm_default_config()) as $key) {
         $env = getenv('WM_'.strtoupper($key));
-        if ($env !== false && $env !== '') {
-            $config[$key] = in_array($key, ['port_start', 'port_end', 'port'], true) ? (int) $env : $env;
+
+        if ($env === false || $env === '') {
+            continue;
         }
+
+        $config[$key] = match (true) {
+            in_array($key, ['port_start', 'port_end', 'port'], true) => (int) $env,
+            is_array(wm_default_config()[$key]) => array_values(array_filter(array_map('trim', explode(',', $env)))),
+            default => $env,
+        };
     }
 
     $config['app_dir'] = $appDir;
@@ -590,6 +616,18 @@ function wm_worktree_command(string $branch, string $dir, bool $newBranch, array
     $lines[] = $newBranch
         ? sprintf('git worktree add %s -b %s', $relative, wm_shell_quote($branch))
         : sprintf('git worktree add %s %s', $relative, wm_shell_quote($branch));
+
+    // Before composer: its post-autoload-dump hook runs artisan, which refuses
+    // to start without bootstrap/cache.
+    if (($steps['dirs'] ?? false) && ($config['writable_dirs'] ?? []) !== []) {
+        $dirs = array_map(
+            static fn (string $dir): string => $relative.'/'.trim($dir, '/'),
+            (array) $config['writable_dirs']
+        );
+
+        $lines[] = 'mkdir -p '.implode(' ', $dirs);
+        $lines[] = sprintf('chmod -R %s %s', $config['writable_mode'], implode(' ', $dirs));
+    }
 
     if ($steps['env'] ?? false) {
         $lines[] = sprintf('cp .env %s/.env', $relative);
