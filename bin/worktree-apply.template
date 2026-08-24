@@ -2,8 +2,8 @@
 #
 # Privileged half of worktree-manager.
 #
-# This file is a TEMPLATE. install.sh substitutes the @@PLACEHOLDERS@@ with the
-# resolved configuration and installs the result to the helper path as a
+# This file is a TEMPLATE. install.sh substitutes the placeholder tokens with
+# the resolved configuration and installs the result to the helper path as a
 # root-owned, non-writable script.
 #
 # The paths are baked in at install time rather than read at runtime on purpose.

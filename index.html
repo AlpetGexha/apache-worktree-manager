@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" type="image/png" href="img/lightmode.png" media="(prefers-color-scheme: light)">
+<link rel="icon" type="image/png" href="img/darkmode.png" media="(prefers-color-scheme: dark)">
 <title>Worktree Ports</title>
 <style>
   :root {
@@ -126,6 +128,14 @@
 
   /* ---- Service rows ---------------------------------------------------- */
   .services { display: flex; flex-direction: column; gap: .6rem; margin-bottom: 1.5rem; }
+  .service-toolbar {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: .75rem; margin-bottom: .7rem;
+  }
+  .service-toolbar label {
+    color: var(--ink-2); font-size: .8rem; font-weight: 600;
+  }
+  .service-toolbar select { min-width: 8rem; }
   .svc {
     display: grid; align-items: center; gap: 1rem;
     grid-template-columns: auto minmax(0, 1fr) auto;
@@ -372,6 +382,15 @@
     </div>
   </details>
 
+  <div class="service-toolbar">
+    <label for="statusFilter">Show services</label>
+    <select id="statusFilter" aria-label="Filter services by status">
+      <option value="all">All</option>
+      <option value="active">Active</option>
+      <option value="deactive">Deactive</option>
+    </select>
+  </div>
+
   <main class="services" id="services" aria-live="polite"></main>
 
   <section class="bar-row">
@@ -407,6 +426,23 @@ const el = (tag, cls, text) => {
 
 let view = null;
 let busy = false;
+const statusFilterKey = 'wm_status_filter';
+const statusFilterValues = ['all', 'active', 'deactive'];
+let statusFilter = (() => {
+  try {
+    const saved = localStorage.getItem(statusFilterKey);
+    return statusFilterValues.includes(saved) ? saved : 'all';
+  } catch {
+    return 'all';
+  }
+})();
+$('statusFilter').value = statusFilter;
+
+function serviceMatchesFilter(service) {
+  if (statusFilter === 'active') return service.enabled;
+  if (statusFilter === 'deactive') return !service.enabled;
+  return true;
+}
 
 /* ---- Toasts ----------------------------------------------------------- */
 function toast(text, kind = 'err') {
@@ -646,6 +682,7 @@ function render(v) {
   view = v;
 
   if (document.activeElement !== $('hostIp')) $('hostIp').value = v.host_ip;
+  $('statusFilter').value = statusFilter;
 
   renderRail(v);
   renderBanners(v);
@@ -653,14 +690,20 @@ function render(v) {
 
   const host = $('services');
   host.innerHTML = '';
+  const services = v.services.filter(serviceMatchesFilter);
 
-  if (v.services.length === 0) {
+  if (services.length === 0) {
     const empty = el('div', 'empty');
-    empty.append(el('strong', null, 'No worktree is being served yet'));
-    empty.append(el('span', null, 'Pick a worktree below and give it a port.'));
+    if (v.services.length === 0) {
+      empty.append(el('strong', null, 'No worktree is being served yet'));
+      empty.append(el('span', null, 'Pick a worktree below and give it a port.'));
+    } else {
+      empty.append(el('strong', null, `No ${statusFilter} services`));
+      empty.append(el('span', null, 'Choose another filter to see the other services.'));
+    }
     host.append(empty);
   } else {
-    v.services.forEach((s) => host.append(renderService(s)));
+    services.forEach((s) => host.append(renderService(s)));
   }
 
   const select = $('newWorktree');
@@ -687,6 +730,12 @@ function render(v) {
     ? 'Apache restarts when you apply.'
     : 'Apache matches your configuration.';
 }
+
+$('statusFilter').onchange = () => {
+  statusFilter = $('statusFilter').value;
+  try { localStorage.setItem(statusFilterKey, statusFilter); } catch { /* private mode */ }
+  if (view) render(view);
+};
 
 /* ---- Actions ----------------------------------------------------------- */
 $('addBtn').onclick = async () => {

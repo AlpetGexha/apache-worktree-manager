@@ -383,6 +383,24 @@ if ($config['auth_token'] !== null && $config['auth_token'] !== '') {
     }
 }
 
+$staticFiles = [
+    '/img/lightmode.png' => __DIR__.'/img/lightmode.png',
+    '/img/darkmode.png' => __DIR__.'/img/darkmode.png',
+];
+
+if (isset($staticFiles[$path])) {
+    $file = $staticFiles[$path];
+
+    if (! is_file($file)) {
+        http_response_code(404);
+        exit;
+    }
+
+    header('Content-Type: image/png');
+    readfile($file);
+    exit;
+}
+
 if ($path === '/' || $path === '/index.html') {
     header('Content-Type: text/html; charset=utf-8');
     readfile(__DIR__.'/index.html');
