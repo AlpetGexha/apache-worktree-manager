@@ -9,7 +9,8 @@
 #     ./start.sh -d 8500 127.0.0.1
 #
 # Configure permanently in config.php (bind, port) or via WM_BIND / WM_PORT.
-# Set WM_LOG_FILE to change the default detached log path.
+# A detached run logs to ~/.local/state/worktree-manager.log, readable only by
+# you, since request lines can carry ?token=. Set WM_LOG_FILE to change it.
 
 set -uo pipefail
 
@@ -29,7 +30,13 @@ for argument in "$@"; do
 done
 
 if [ "$DETACH" -eq 1 ] && [ "${WM_DETACHED_CHILD:-0}" != "1" ]; then
-    LOG_FILE="${WM_LOG_FILE:-/tmp/worktree-manager.log}"
+    LOG_FILE="${WM_LOG_FILE:-${XDG_STATE_HOME:-$HOME/.local/state}/worktree-manager.log}"
+    mkdir -p "$(dirname "$LOG_FILE")"
+    if [ -L "$LOG_FILE" ] || { [ -e "$LOG_FILE" ] && { [ ! -f "$LOG_FILE" ] || [ ! -O "$LOG_FILE" ]; }; }; then
+        echo "ERROR: $LOG_FILE is not a regular file you own; refusing to log there." >&2
+        exit 1
+    fi
+    (umask 077 && : >>"$LOG_FILE") && chmod 600 "$LOG_FILE"
     WM_DETACHED_CHILD=1 nohup "$APP_DIR/start.sh" "${POSITIONAL[@]}" \
         >"$LOG_FILE" 2>&1 < /dev/null &
     DETACHED_PID=$!

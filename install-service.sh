@@ -48,6 +48,17 @@ SERVICE_PATH="$USER_HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
 PHP_DIR="$(dirname "$(sudo -u "$SERVICE_USER" bash -lc 'command -v php' 2>/dev/null || command -v php)")"
 case ":$SERVICE_PATH:" in *":$PHP_DIR:"*) ;; *) SERVICE_PATH="$PHP_DIR:$SERVICE_PATH" ;; esac
 
+# These values reach a unit root installs, and PHP_DIR comes from the service
+# user's own shell. A newline would let them add directives such as
+# ExecStartPre=+..., which runs as root, so allow plain paths only.
+safe_path='^/[A-Za-z0-9._/+-]*$'
+[[ "$APP_DIR" =~ $safe_path ]] || die "app directory has characters a unit cannot hold safely: $APP_DIR"
+[[ "$SERVICE_USER" =~ ^[a-z_][a-z0-9_.-]*\$?$ ]] || die "invalid user name: $SERVICE_USER"
+IFS=: read -r -a path_dirs <<<"$SERVICE_PATH"
+for dir in "${path_dirs[@]}"; do
+    [[ "$dir" =~ $safe_path ]] || die "PATH entry has unsafe characters: $dir"
+done
+
 UNIT="/etc/systemd/system/$SERVICE_NAME.service"
 
 sed -e "s#@APP_DIR@#$APP_DIR#g" \
