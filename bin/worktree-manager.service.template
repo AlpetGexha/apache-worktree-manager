@@ -1,0 +1,17 @@
+# systemd unit for worktree-manager, rendered by install-service.sh.
+# @APP_DIR@, @USER@ and @PATH@ are filled in at install time.
+
+[Unit]
+Description=Worktree Manager
+After=network.target
+
+[Service]
+User=@USER@
+WorkingDirectory=@APP_DIR@
+Environment=PATH=@PATH@
+ExecStart=@APP_DIR@/start.sh
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

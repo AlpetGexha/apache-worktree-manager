@@ -3,8 +3,10 @@
 # Remove worktree-manager's privileged parts.
 #
 #     sudo ./uninstall.sh
+#     sudo ./uninstall.sh --service-name myproject-worktree-manager
 #
-# Removes the helper, the sudoers rule and the managed Apache config, then
+# Removes the systemd unit (if install-service.sh created one), the helper,
+# the sudoers rule and the managed Apache config, then
 # restarts Apache so the worktree ports stop being served. Your git worktrees,
 # their files and this directory are left alone.
 
@@ -21,8 +23,19 @@ eval "$(sudo -u "${RUN_AS_USER:-root}" php "$APP_DIR/bin/dump-config.php" 2>/dev
 
 HELPER="${WM_HELPER_PATH:-/usr/local/bin/worktree-apply}"
 SUDOERS="/etc/sudoers.d/worktree-manager"
+SERVICE_NAME="worktree-manager"
+
+case "${1:-}" in
+    --service-name) SERVICE_NAME="${2:-}" ;;
+    --service-name=*) SERVICE_NAME="${1#--service-name=}" ;;
+    "") ;;
+    *) die "unknown argument: $1" ;;
+esac
+[[ "$SERVICE_NAME" =~ ^[A-Za-z0-9_.-]+$ ]] || die "invalid unit name: $SERVICE_NAME"
+UNIT="/etc/systemd/system/$SERVICE_NAME.service"
 
 echo "This will remove:"
+[ -f "$UNIT" ] && echo "  $UNIT (and stop the manager)"
 echo "  $HELPER"
 echo "  $SUDOERS"
 [ -n "${WM_MANAGED_CONF:-}" ] && echo "  ${WM_MANAGED_CONF} (and stop serving those ports)"
@@ -30,6 +43,10 @@ echo
 read -r -p "Continue? [y/N] " reply
 [ "$reply" = "y" ] || [ "$reply" = "Y" ] || { echo "Cancelled."; exit 0; }
 
+if [ -f "$UNIT" ]; then
+    systemctl disable --now "$SERVICE_NAME" >/dev/null 2>&1
+    rm -f "$UNIT" && systemctl daemon-reload && echo "Removed $UNIT"
+fi
 [ -f "$HELPER" ] && rm -f "$HELPER" && echo "Removed $HELPER"
 [ -f "$SUDOERS" ] && rm -f "$SUDOERS" && echo "Removed $SUDOERS"
 

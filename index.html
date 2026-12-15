@@ -47,7 +47,7 @@
   html { -webkit-text-size-adjust: 100%; }
   body {
     margin: 0;
-    padding: 2.5rem 1.25rem 4rem;
+    padding: 2.5rem 1.25rem 0;
     background: var(--panel);
     color: var(--ink);
     font: 15px/1.55 var(--sans);
@@ -126,71 +126,98 @@
   }
   .cmd code::-webkit-scrollbar { display: none; }
 
-  /* ---- Service rows ---------------------------------------------------- */
-  .services { display: flex; flex-direction: column; gap: .6rem; margin-bottom: 1.5rem; }
-  .service-toolbar {
-    display: flex; align-items: center; justify-content: space-between;
-    gap: .75rem; margin-bottom: .7rem;
+  /* ---- Toolbar: search + status filter ---------------------------------- */
+  .toolbar { display: flex; gap: .6rem; flex-wrap: wrap; align-items: center; margin-bottom: 1rem; }
+  .search { position: relative; flex: 1 1 15rem; }
+  .search svg {
+    position: absolute; left: .65rem; top: 50%; transform: translateY(-50%);
+    width: 15px; height: 15px; stroke: var(--ink-3); pointer-events: none;
   }
-  .service-toolbar label {
-    color: var(--ink-2); font-size: .8rem; font-weight: 600;
+  .search input[type=text] { width: 100%; padding-left: 2rem; }
+  .filters {
+    display: flex; gap: .3rem; background: var(--sunk); border: 1px solid var(--line);
+    border-radius: 8px; padding: .2rem;
   }
-  .service-toolbar select { min-width: 8rem; }
-  .svc {
-    display: grid; align-items: center; gap: 1rem;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    background: var(--surface); border: 1px solid var(--line);
-    border-radius: var(--radius); padding: .85rem 1rem;
-    transition: border-color .15s ease, opacity .15s ease;
+  .filters button {
+    font: inherit; font-size: .78rem; font-weight: 600; padding: .38rem .65rem;
+    border-radius: 6px; border: 0; background: none; color: var(--ink-2); cursor: pointer;
   }
-  .svc:hover { border-color: var(--line-2); }
-  .svc.is-stopped { opacity: .68; }
-  .svc.is-stopped:hover { opacity: 1; }
+  .filters button.active { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgb(0 0 0 / .08); }
+  .filters button .n { color: var(--ink-3); }
+  .filters button.active .n { color: var(--ink-2); }
+  .filters button:focus-visible { outline: 2px solid var(--action); outline-offset: 2px; }
 
-  .chip {
-    display: flex; flex-direction: column; align-items: center; gap: .2rem;
-    padding: .4rem .55rem; border-radius: 8px;
-    background: var(--sunk); border: 1px solid var(--line);
-    position: relative;
+  /* ---- Service table ------------------------------------------------------ */
+  .table {
+    background: var(--surface); border: 1px solid var(--line);
+    border-radius: var(--radius); overflow: hidden; margin-bottom: 1.5rem;
   }
-  .chip::before {
-    content: ""; position: absolute; left: 0; top: 12%; bottom: 12%;
-    width: 3px; border-radius: 3px; background: var(--stopped);
+  .row {
+    display: grid; grid-template-columns: 1.4rem 4.2rem minmax(0, 1fr) minmax(0, 1fr) auto;
+    align-items: center; gap: .75rem; padding: .55rem .9rem;
+    border-bottom: 1px solid var(--line); transition: opacity .15s ease;
   }
-  .svc.is-running .chip::before { background: var(--running); }
-  .chip input {
-    width: 4.4rem; padding: 0; border: 0; background: none; color: var(--ink);
-    font-family: var(--mono); font-size: 1.15rem; font-weight: 600;
-    font-variant-numeric: tabular-nums; letter-spacing: -0.03em; text-align: center;
+  .row:last-child { border-bottom: 0; }
+  .row.head { background: var(--sunk); padding: .5rem .9rem; }
+  .row.head span {
+    font-size: .66rem; text-transform: uppercase; letter-spacing: .07em;
+    color: var(--ink-3); font-weight: 700;
+  }
+  .row.is-stopped { opacity: .68; }
+  .row.is-stopped:hover { opacity: 1; }
+
+  .dot { width: .55rem; height: .55rem; border-radius: 50%; background: var(--stopped); }
+  .row.is-running .dot { background: var(--running); }
+  .row.is-stopped .dot { box-shadow: inset 0 0 0 1.5px var(--stopped); background: transparent; }
+  .row.is-unlisted .dot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--line-2); }
+  .row.is-unlisted .port-cell {
+    font-family: var(--mono); font-size: .92rem; color: var(--ink-3); text-align: center;
+  }
+
+  .port-input {
+    width: 100%; padding: 0; border: 0; background: none; color: var(--ink);
+    font-family: var(--mono); font-size: .92rem; font-weight: 600;
+    font-variant-numeric: tabular-nums; letter-spacing: -0.02em; text-align: center;
     -moz-appearance: textfield;
   }
-  .chip input::-webkit-outer-spin-button,
-  .chip input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
-  .chip input:focus { outline: none; color: var(--action); }
-  .chip label {
-    font-size: .6rem; text-transform: uppercase; letter-spacing: .09em;
-    color: var(--ink-3); font-weight: 600;
-  }
+  .port-input::-webkit-outer-spin-button,
+  .port-input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+  .port-input:focus { outline: none; color: var(--action); }
 
-  .meta { min-width: 0; }
-  .meta-top { display: flex; align-items: baseline; gap: .55rem; flex-wrap: wrap; }
-  .name { font-weight: 600; font-size: .95rem; letter-spacing: -0.01em; }
-  .branch {
-    font-family: var(--mono); font-size: .76rem; color: var(--ink-2);
+  .who { min-width: 0; display: flex; flex-direction: column; gap: .1rem; }
+  .who .name { display: flex; align-items: baseline; gap: .4rem; flex-wrap: wrap; font-weight: 600; font-size: .87rem; letter-spacing: -0.01em; }
+  .who .name .branch {
+    font-family: var(--mono); font-size: .72rem; font-weight: 500; color: var(--ink-2);
     background: var(--sunk); border-radius: 4px; padding: .05rem .35rem;
   }
-  .path {
-    font-family: var(--mono); font-size: .74rem; color: var(--ink-3);
-    margin-top: .2rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  .who .path {
+    font-family: var(--mono); font-size: .72rem; color: var(--ink-3);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
-  .meta a { color: var(--action); text-decoration: none; font-size: .8rem; font-family: var(--mono); }
-  .meta a:hover { text-decoration: underline; }
-  .flag {
-    font-size: .68rem; font-weight: 600; text-transform: uppercase; letter-spacing: .05em;
-    color: var(--danger); border: 1px solid currentColor; border-radius: 4px; padding: 0 .3rem;
+  .url-cell {
+    font-family: var(--mono); font-size: .78rem; color: var(--action); text-decoration: none;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
+  .url-cell:hover { text-decoration: underline; }
+  .url-cell.muted { color: var(--ink-3); }
+  .badge {
+    font-size: .64rem; font-weight: 600; text-transform: uppercase; letter-spacing: .04em;
+    padding: .04rem .32rem; border-radius: 4px;
+  }
+  .badge.flag { color: var(--danger); border: 1px solid currentColor; }
 
-  .actions { display: flex; gap: .4rem; align-items: center; }
+  .row-actions { display: flex; gap: .35rem; align-items: center; }
+  .switch {
+    position: relative; width: 30px; height: 18px; border-radius: 999px;
+    background: var(--line-2); border: 0; cursor: pointer; padding: 0; flex-shrink: 0;
+  }
+  .switch::after {
+    content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px;
+    border-radius: 50%; background: var(--surface); transition: transform .12s ease;
+  }
+  .row.is-running .switch { background: var(--running); }
+  .row.is-running .switch::after { transform: translateX(12px); }
+  .switch:focus-visible { outline: 2px solid var(--action); outline-offset: 2px; }
 
   /* ---- Controls -------------------------------------------------------- */
   button {
@@ -209,6 +236,7 @@
   button.ghost:hover:not(:disabled) { border-color: var(--line-2); color: var(--ink); }
   button.danger:hover:not(:disabled) { border-color: var(--danger); color: var(--danger); }
   button.tiny { font-size: .78rem; padding: .3rem .55rem; }
+  button.tiny.armed { background: var(--action); color: #fff; border-color: var(--action); }
 
   input[type=text], input[type=number], select {
     font: inherit; font-size: .87rem; padding: .42rem .6rem; border-radius: 7px;
@@ -276,10 +304,16 @@
   }
 
   .footer {
-    display: flex; justify-content: space-between; align-items: center;
-    gap: 1rem; flex-wrap: wrap; margin-top: 1.5rem;
+    position: sticky; bottom: 0; background: var(--panel);
+    border-top: 1px solid var(--line); box-shadow: 0 -8px 20px rgb(0 0 0 / .1);
+    padding: .85rem 1.25rem; margin-top: 1.5rem;
+  }
+  .footer-inner {
+    max-width: 940px; margin: 0 auto; display: flex; justify-content: space-between;
+    align-items: center; gap: 1rem; flex-wrap: wrap;
   }
   .footer-note { color: var(--ink-3); font-size: .8rem; }
+  .actions-row { display: flex; gap: .5rem; }
 
   pre {
     background: var(--sunk); border: 1px solid var(--line); border-radius: var(--radius);
@@ -319,9 +353,13 @@
   }
 
   @media (max-width: 620px) {
-    body { padding: 1.5rem .85rem 3rem; }
-    .svc { grid-template-columns: auto minmax(0, 1fr); }
-    .actions { grid-column: 1 / -1; justify-content: flex-end; }
+    body { padding: 1.5rem .85rem 0; }
+    .toolbar { flex-direction: column; align-items: stretch; }
+    .search { flex: none; }
+    .filters { justify-content: space-between; }
+    .row { grid-template-columns: 1.2rem 3.6rem minmax(0, 1fr) auto; }
+    .row .url-cell { display: none; }
+    .row.head span:nth-child(4) { display: none; }
   }
 </style>
 </head>
@@ -382,16 +420,26 @@
     </div>
   </details>
 
-  <div class="service-toolbar">
-    <label for="statusFilter">Show services</label>
-    <select id="statusFilter" aria-label="Filter services by status">
-      <option value="all">All</option>
-      <option value="active">Active</option>
-      <option value="deactive">Deactive</option>
-    </select>
+  <div class="toolbar">
+    <div class="search">
+      <svg viewBox="0 0 20 20" fill="none" stroke-width="1.6" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M17 17l-3.8-3.8" stroke-linecap="round"/></svg>
+      <input id="searchInput" type="text" placeholder="Search by name, branch, or port" spellcheck="false" aria-label="Search services">
+    </div>
+    <div class="filters" id="statusFilter" role="group" aria-label="Filter services by status">
+      <button type="button" class="active" data-value="all">All <span class="n" id="countAll">0</span></button>
+      <button type="button" data-value="active">Running <span class="n" id="countActive">0</span></button>
+      <button type="button" data-value="deactive">Stopped <span class="n" id="countDeactive">0</span></button>
+      <button type="button" data-value="unlisted" title="Worktrees git knows about that have no port here">Not served <span class="n" id="countUnlisted">0</span></button>
+    </div>
+    <button type="button" class="tiny ghost danger" id="removeAllBtn" hidden title="Remove every removable worktree in this list and delete its folder">Remove all</button>
   </div>
 
-  <main class="services" id="services" aria-live="polite"></main>
+  <main class="table">
+    <div class="row head" aria-hidden="true">
+      <span></span><span>Port</span><span>Worktree</span><span>URL</span><span></span>
+    </div>
+    <div id="services" aria-live="polite"></div>
+  </main>
 
   <section class="bar-row">
     <select id="newWorktree" aria-label="Worktree to add"></select>
@@ -401,16 +449,18 @@
   <p class="hint" id="addHint"></p>
 
 
-  <div class="footer">
+  <pre id="preview" class="hidden" aria-live="polite"></pre>
+  <pre id="applyOut" class="hidden" aria-live="polite"></pre>
+</div>
+
+<div class="footer">
+  <div class="footer-inner">
     <span class="footer-note" id="pendingNote"></span>
-    <div class="actions">
+    <div class="actions-row">
       <button id="previewBtn" class="ghost">Preview config</button>
       <button id="applyBtn" class="primary">Apply changes</button>
     </div>
   </div>
-
-  <pre id="preview" class="hidden" aria-live="polite"></pre>
-  <pre id="applyOut" class="hidden" aria-live="polite"></pre>
 </div>
 
 <div id="toasts" aria-live="polite"></div>
@@ -426,8 +476,11 @@ const el = (tag, cls, text) => {
 
 let view = null;
 let busy = false;
+// Paths being removed. Removals run in parallel, outside the busy lock.
+const removing = new Set();
+let searchQuery = '';
 const statusFilterKey = 'wm_status_filter';
-const statusFilterValues = ['all', 'active', 'deactive'];
+const statusFilterValues = ['all', 'active', 'deactive', 'unlisted'];
 let statusFilter = (() => {
   try {
     const saved = localStorage.getItem(statusFilterKey);
@@ -436,11 +489,34 @@ let statusFilter = (() => {
     return 'all';
   }
 })();
-$('statusFilter').value = statusFilter;
+
+const filterButtons = Array.from(document.querySelectorAll('#statusFilter button'));
+function syncFilterButtons() {
+  filterButtons.forEach((btn) => btn.classList.toggle('active', btn.dataset.value === statusFilter));
+}
+filterButtons.forEach((btn) => {
+  btn.onclick = () => {
+    statusFilter = btn.dataset.value;
+    try { localStorage.setItem(statusFilterKey, statusFilter); } catch { /* private mode */ }
+    syncFilterButtons();
+    if (view) render(view);
+  };
+});
+syncFilterButtons();
+
+$('searchInput').oninput = () => {
+  searchQuery = $('searchInput').value.trim();
+  if (view) render(view);
+};
 
 function serviceMatchesFilter(service) {
-  if (statusFilter === 'active') return service.enabled;
-  if (statusFilter === 'deactive') return !service.enabled;
+  if (statusFilter === 'active' && !service.enabled) return false;
+  if (statusFilter === 'deactive' && service.enabled) return false;
+  if (searchQuery) {
+    const q = searchQuery.toLowerCase();
+    const hay = `${service.name} ${service.branch || ''} ${service.port} ${service.path}`.toLowerCase();
+    if (!hay.includes(q)) return false;
+  }
   return true;
 }
 
@@ -592,38 +668,42 @@ function renderRail(v) {
 }
 
 /* ---- Service rows ------------------------------------------------------ */
-function renderService(s) {
-  const row = el('div', `svc ${s.enabled ? 'is-running' : 'is-stopped'}`);
+let swapFrom = null;
 
-  const chip = el('div', 'chip');
-  const portInput = el('input');
+function swapFromName() {
+  return view.services.find((x) => x.id === swapFrom)?.name ?? '';
+}
+
+function renderService(s) {
+  const row = el('div', `row ${s.enabled ? 'is-running' : 'is-stopped'}`);
+  row.append(el('span', 'dot'));
+
+  const portInput = el('input', 'port-input');
   portInput.type = 'number';
   portInput.value = s.port;
   portInput.setAttribute('aria-label', `Port for ${s.name}`);
-  chip.append(portInput, el('label', null, 'port'));
 
-  const meta = el('div', 'meta');
-  const top = el('div', 'meta-top');
-  top.append(el('span', 'name', s.name));
-  if (s.branch) top.append(el('span', 'branch', s.branch));
-  if (s.orphaned) top.append(el('span', 'flag', 'no folder'));
+  const who = el('div', 'who');
+  const nameLine = el('span', 'name');
+  nameLine.append(document.createTextNode(s.name));
+  if (s.branch) nameLine.append(el('span', 'branch', s.branch));
+  if (s.orphaned) nameLine.append(el('span', 'badge flag', 'No folder'));
+  who.append(nameLine);
+  who.append(el('span', 'path', s.path));
 
+  let urlCell;
   if (s.enabled) {
-    const link = el('a', null, s.url.replace('http://', ''));
-    link.href = s.url;
-    link.target = '_blank';
-    link.rel = 'noopener';
-    top.append(link);
+    urlCell = el('a', 'url-cell', s.url.replace('http://', ''));
+    urlCell.href = s.url;
+    urlCell.target = '_blank';
+    urlCell.rel = 'noopener';
   } else {
-    top.append(el('span', 'branch', 'stopped'));
+    urlCell = el('span', 'url-cell muted', 'stopped');
   }
 
-  meta.append(top);
-  meta.append(el('div', 'path', s.path));
+  const actions = el('div', 'row-actions');
 
-  const actions = el('div', 'actions');
-
-  const save = el('button', 'tiny', 'Save port');
+  const save = el('button', 'tiny', 'Save');
   save.disabled = true;
   portInput.oninput = () => { save.disabled = Number(portInput.value) === s.port; };
   save.onclick = async () => {
@@ -637,10 +717,12 @@ function renderService(s) {
     render(data.view);
   };
 
-  const toggle = el('button', 'tiny', s.enabled ? 'Stop' : 'Start');
+  const toggle = el('button', 'switch');
+  toggle.setAttribute('aria-pressed', String(s.enabled));
+  toggle.setAttribute('aria-label', s.enabled ? `Stop ${s.name}` : `Start ${s.name}`);
   toggle.title = s.enabled
-    ? 'Unbind this port and remove its vhost. The port stays reserved.'
-    : 'Bind this port again and restore its vhost.';
+    ? 'Running — click to stop. The port stays reserved.'
+    : 'Stopped — click to start.';
   toggle.onclick = async () => {
     const data = await withBusy(toggle, () => api(`/api/services/${s.id}/toggle`, { method: 'POST' }));
     if (!data) return;
@@ -648,7 +730,9 @@ function renderService(s) {
     render(data.view);
   };
 
-  const del = el('button', 'tiny danger', 'Delete');
+  const del = el('button', 'tiny ghost danger', '×');
+  del.setAttribute('aria-label', `Delete ${s.name}`);
+  del.title = 'Delete';
   del.onclick = async () => {
     if (!confirm(`Delete the Apache service for "${s.name}"?\n\nThe git worktree and its files stay where they are.`)) return;
     const data = await withBusy(del, () => api(`/api/services/${s.id}`, { method: 'DELETE' }));
@@ -657,9 +741,188 @@ function renderService(s) {
     render(data.view);
   };
 
-  actions.append(save, toggle, del);
-  row.append(chip, meta, actions);
+  const swap = el('button', `tiny ghost${swapFrom === s.id ? ' armed' : ''}`, '⇄');
+  swap.setAttribute('aria-label', `Swap port of ${s.name}`);
+  swap.setAttribute('aria-pressed', String(swapFrom === s.id));
+  swap.title = swapFrom === null
+    ? 'Swap ports — pick this, then pick the other worktree'
+    : swapFrom === s.id ? 'Cancel swap' : `Swap ports with ${swapFromName()}`;
+  swap.onclick = async () => {
+    if (swapFrom === null || swapFrom === s.id) {
+      swapFrom = swapFrom === s.id ? null : s.id;
+      render(view);
+      return;
+    }
+    const from = swapFrom;
+    const fromName = swapFromName();
+    swapFrom = null;
+    const data = await withBusy(swap, () => api('/api/services/swap', {
+      method: 'POST',
+      body: JSON.stringify({ a: from, b: s.id }),
+    }));
+    if (!data) { render(view); return; }
+    if (data.warning) toast(data.warning, 'warn');
+    else toast(`Swapped ports of ${fromName} and ${s.name}. Apply to restart Apache.`, 'ok');
+    render(data.view);
+  };
+
+  actions.append(save, swap, toggle, del);
+  if (!s.enabled && !s.orphaned) {
+    const remove = el('button', 'tiny ghost danger', 'Remove');
+    remove.setAttribute('aria-label', `Remove the ${s.name} worktree and delete its files`);
+    remove.title = 'Remove the git worktree and delete its folder to free disk space';
+    remove.onclick = () => removeWorktree(s.name, s.path);
+    blockRemoval(remove, s);
+    markRemoving(remove, s.path, s.removing);
+    actions.prepend(remove);
+  }
+  if (removing.has(s.path) || s.removing) {
+    [portInput, save, swap, toggle, del].forEach((control) => { control.disabled = true; });
+  }
+  row.append(portInput, who, urlCell, actions);
   return row;
+}
+
+function renderUnlisted(w) {
+  const row = el('div', 'row is-unlisted');
+  row.append(el('span', 'dot'));
+  row.append(el('span', 'port-cell', '—'));
+
+  const who = el('div', 'who');
+  const nameLine = el('span', 'name');
+  nameLine.append(document.createTextNode(w.name));
+  nameLine.append(el('span', 'branch', w.branch || 'detached'));
+  who.append(nameLine);
+  who.append(el('span', 'path', w.path));
+
+  const actions = el('div', 'row-actions');
+
+  const serve = el('button', 'tiny', `Serve on ${view.next_port}`);
+  serve.title = 'Give this worktree the next free port';
+  serve.onclick = async () => {
+    const port = view.next_port;
+    const data = await withBusy(serve, () => api('/api/services', {
+      method: 'POST',
+      body: JSON.stringify({ name: w.name, path: w.path, port }),
+    }));
+    if (!data) return;
+    if (data.warning) toast(data.warning, 'warn');
+    else toast(`${w.name} added on port ${port}. Apply to restart Apache.`, 'ok');
+    render(data.view);
+  };
+
+  const remove = el('button', 'tiny ghost danger', 'Remove');
+  remove.setAttribute('aria-label', `Remove the ${w.name} worktree and delete its files`);
+  remove.title = 'Remove the git worktree and delete its folder to free disk space';
+  remove.onclick = () => removeWorktree(w.name, w.path);
+  blockRemoval(remove, w);
+  markRemoving(remove, w.path, w.removing);
+  if (removing.has(w.path) || w.removing) serve.disabled = true;
+
+  actions.append(remove, serve);
+  row.append(who, el('span', 'url-cell muted', 'not served'), actions);
+  return row;
+}
+
+// Deletes files, so it confirms first, and asks a second time before forcing
+// past local changes git is protecting. Removals run in parallel.
+async function removeWorktree(name, path) {
+  if (removing.has(path)) return;
+  if (!confirm(
+    `Remove the "${name}" worktree?\n\n${path}\n\n`
+    + 'This runs git worktree remove and deletes the folder, including vendor/ and node_modules/. '
+    + 'The branch is kept.'
+  )) return;
+  await removeMany([{ name, path }]);
+}
+
+async function removeAll() {
+  const items = removableShown(view);
+  if (items.length === 0) return;
+  if (!confirm(
+    `Remove these ${items.length} worktrees?\n\n${items.map((item) => item.name).join('\n')}\n\n`
+    + 'This runs git worktree remove on each and deletes the folders, including vendor/ and node_modules/. '
+    + 'The branches are kept.'
+  )) return;
+  await removeMany(items);
+}
+
+// Worktrees in the current list (filter and search) that Remove applies to.
+function removableShown(v) {
+  if (!v) return [];
+  const q = searchQuery.toLowerCase();
+  const items = statusFilter === 'unlisted'
+    ? v.available.filter((w) => !q || `${w.name} ${w.branch || ''} ${w.path}`.toLowerCase().includes(q))
+    : v.services.filter(serviceMatchesFilter).filter((s) => !s.enabled && !s.orphaned);
+  return items.filter((item) => !removing.has(item.path) && !item.removing && !removalBlockedReason(item)).map(({ name, path }) => ({ name, path }));
+}
+
+function sendRemoval(path, force) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (token) headers['X-WM-Token'] = token;
+  return fetch('/api/worktrees/remove', { method: 'POST', headers, body: JSON.stringify({ path, force }) })
+    .then(async (res) => ({ ok: res.ok, data: await res.json().catch(() => ({})) }))
+    .catch(() => ({ ok: false, data: { errors: ['Cannot reach the manager. Is it still running?'] } }));
+}
+
+// Each removal settles on its own; those git refuses for local changes are
+// collected and confirmed together before being forced.
+async function removeMany(items) {
+  items = items.filter((item) => !removing.has(item.path));
+  if (items.length === 0) return;
+  items.forEach((item) => removing.add(item.path));
+  render(view);
+
+  const dirty = [];
+  await Promise.all(items.map(async (item) => {
+    const result = await sendRemoval(item.path, false);
+    if (!result.ok && result.data.needs_force) dirty.push(item);
+    else settleRemoval(item, result);
+  }));
+  if (dirty.length === 0) return;
+
+  if (!confirm(
+    `${dirty.map((item) => `"${item.name}"`).join(', ')} ${dirty.length > 1 ? 'have' : 'has'} `
+    + 'modified or untracked files that are not committed anywhere.\n\n'
+    + 'Remove anyway and lose those changes?'
+  )) {
+    dirty.forEach((item) => settleRemoval(item, null));
+    return;
+  }
+  await Promise.all(dirty.map(async (item) => settleRemoval(item, await sendRemoval(item.path, true))));
+}
+
+function settleRemoval(item, result) {
+  removing.delete(item.path);
+  if (result && !result.ok) {
+    (result.data.errors || ['Removing the worktree failed.']).forEach((e) => toast(e));
+  } else if (result) {
+    toast(result.data.freed ? `${item.name} removed. Freed ${result.data.freed}.` : `${item.name} removed.`, 'ok');
+    view = result.data.view;
+  }
+  // Responses can land out of order; the last one to finish reloads the truth.
+  if (removing.size === 0) refresh();
+  else render(view);
+}
+
+// Why Remove is unavailable for a worktree, or null when it is available.
+function removalBlockedReason(item) {
+  if (!view.can_remove) return 'Removing worktrees works only on the manager\'s own machine unless auth_token is set.';
+  if (item.served) return 'Apache still serves this worktree. Apply changes, or delete its hand-made vhost, then remove it.';
+  return null;
+}
+
+function blockRemoval(button, item) {
+  const reason = removalBlockedReason(item);
+  if (!reason) return;
+  button.disabled = true;
+  button.title = reason;
+}
+
+function markRemoving(button, path, removingElsewhere = false) {
+  if (!removing.has(path) && !removingElsewhere) return;
+  button.disabled = true;
+  button.textContent = 'Removing…';
 }
 
 async function withBusy(button, fn) {
@@ -677,12 +940,56 @@ async function withBusy(button, fn) {
   }
 }
 
+function renderUnlistedRows(host, v) {
+  const q = searchQuery.toLowerCase();
+  const unlisted = v.available.filter((w) => !q || `${w.name} ${w.branch || ''} ${w.path}`.toLowerCase().includes(q));
+
+  if (unlisted.length > 0) {
+    unlisted.forEach((w) => host.append(renderUnlisted(w)));
+    return;
+  }
+
+  const empty = el('div', 'empty');
+  empty.append(el('strong', null, searchQuery ? 'No matches' : 'Every worktree has a port'));
+  empty.append(el('span', null, searchQuery
+    ? `Nothing matches "${searchQuery}".`
+    : 'Worktrees git knows about but this page does not serve show up here.'));
+  host.append(empty);
+}
+
+function renderServiceRows(host, v) {
+  const services = v.services.filter(serviceMatchesFilter);
+
+  if (services.length > 0) {
+    services.forEach((s) => host.append(renderService(s)));
+    return;
+  }
+
+  const empty = el('div', 'empty');
+  if (v.services.length === 0) {
+    empty.append(el('strong', null, 'No worktree is being served yet'));
+    empty.append(el('span', null, 'Pick a worktree below and give it a port.'));
+  } else if (searchQuery) {
+    empty.append(el('strong', null, 'No matches'));
+    empty.append(el('span', null, `Nothing matches "${searchQuery}". Try a different name, branch, or port.`));
+  } else {
+    empty.append(el('strong', null, `No ${statusFilter === 'active' ? 'running' : 'stopped'} services`));
+    empty.append(el('span', null, 'Choose another filter to see the other services.'));
+  }
+  host.append(empty);
+}
+
 /* ---- Render ------------------------------------------------------------ */
 function render(v) {
   view = v;
 
   if (document.activeElement !== $('hostIp')) $('hostIp').value = v.host_ip;
-  $('statusFilter').value = statusFilter;
+  syncFilterButtons();
+  const runningCount = v.services.filter((s) => s.enabled).length;
+  $('countAll').textContent = String(v.services.length);
+  $('countActive').textContent = String(runningCount);
+  $('countDeactive').textContent = String(v.services.length - runningCount);
+  $('countUnlisted').textContent = String(v.available.length);
 
   renderRail(v);
   renderBanners(v);
@@ -690,20 +997,11 @@ function render(v) {
 
   const host = $('services');
   host.innerHTML = '';
-  const services = v.services.filter(serviceMatchesFilter);
 
-  if (services.length === 0) {
-    const empty = el('div', 'empty');
-    if (v.services.length === 0) {
-      empty.append(el('strong', null, 'No worktree is being served yet'));
-      empty.append(el('span', null, 'Pick a worktree below and give it a port.'));
-    } else {
-      empty.append(el('strong', null, `No ${statusFilter} services`));
-      empty.append(el('span', null, 'Choose another filter to see the other services.'));
-    }
-    host.append(empty);
+  if (statusFilter === 'unlisted') {
+    renderUnlistedRows(host, v);
   } else {
-    services.forEach((s) => host.append(renderService(s)));
+    renderServiceRows(host, v);
   }
 
   const select = $('newWorktree');
@@ -723,6 +1021,11 @@ function render(v) {
   }
   if (document.activeElement !== $('newPort')) $('newPort').value = v.next_port;
 
+  const removeAllBtn = $('removeAllBtn');
+  const removable = removableShown(v).length;
+  removeAllBtn.hidden = removable === 0;
+  removeAllBtn.textContent = `Remove all (${removable})`;
+
   const apply = $('applyBtn');
   apply.disabled = !v.pending;
   apply.textContent = v.pending ? 'Apply changes' : 'Nothing to apply';
@@ -730,12 +1033,6 @@ function render(v) {
     ? 'Apache restarts when you apply.'
     : 'Apache matches your configuration.';
 }
-
-$('statusFilter').onchange = () => {
-  statusFilter = $('statusFilter').value;
-  try { localStorage.setItem(statusFilterKey, statusFilter); } catch { /* private mode */ }
-  if (view) render(view);
-};
 
 /* ---- Actions ----------------------------------------------------------- */
 $('addBtn').onclick = async () => {
@@ -776,10 +1073,15 @@ $('previewBtn').onclick = async () => {
   $('previewBtn').textContent = 'Hide config';
 };
 
+$('removeAllBtn').onclick = removeAll;
+
 $('applyBtn').onclick = async () => {
   const out = $('applyOut');
   const data = await withBusy($('applyBtn'), async () => {
-    const res = await fetch('/api/apply', { method: 'POST' });
+    const res = await fetch('/api/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(token ? { 'X-WM-Token': token } : {}) },
+    });
     return res.json().catch(() => ({ ok: false, output: 'The server sent a response we could not read.' }));
   });
   if (!data) return;

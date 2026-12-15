@@ -5,19 +5,48 @@
 #     ./start.sh              # bind and port from the resolved config
 #     ./start.sh 8500         # override the port
 #     ./start.sh 8500 127.0.0.1
+#     ./start.sh -d           # detach in the background
+#     ./start.sh -d 8500 127.0.0.1
 #
 # Configure permanently in config.php (bind, port) or via WM_BIND / WM_PORT.
+# Set WM_LOG_FILE to change the default detached log path.
 
 set -uo pipefail
 
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+DETACH=0
+POSITIONAL=()
+for argument in "$@"; do
+    case "$argument" in
+        -d|--detach)
+            DETACH=1
+            ;;
+        *)
+            POSITIONAL+=("$argument")
+            ;;
+    esac
+done
+
+if [ "$DETACH" -eq 1 ] && [ "${WM_DETACHED_CHILD:-0}" != "1" ]; then
+    LOG_FILE="${WM_LOG_FILE:-/tmp/worktree-manager.log}"
+    WM_DETACHED_CHILD=1 nohup "$APP_DIR/start.sh" "${POSITIONAL[@]}" \
+        >"$LOG_FILE" 2>&1 < /dev/null &
+    DETACHED_PID=$!
+    disown "$DETACHED_PID" 2>/dev/null || true
+
+    echo "Worktree Manager detached."
+    echo "  PID: $DETACHED_PID"
+    echo "  Log: $LOG_FILE"
+    exit 0
+fi
+
 command -v php >/dev/null 2>&1 || { echo "ERROR: php not found on PATH." >&2; exit 1; }
 
 eval "$(php "$APP_DIR/bin/dump-config.php")" || { echo "ERROR: could not resolve configuration." >&2; exit 1; }
 
-PORT="${1:-${WM_PORT:-9999}}"
-BIND="${2:-${WM_BIND:-0.0.0.0}}"
+PORT="${POSITIONAL[0]:-${WM_PORT:-9999}}"
+BIND="${POSITIONAL[1]:-${WM_BIND:-0.0.0.0}}"
 
 if [ -n "${WM_PROBLEMS:-}" ]; then
     echo "Configuration problems:"
@@ -37,8 +66,10 @@ fi
 if [ "$BIND" = "0.0.0.0" ] && [ -z "${WM_AUTH_TOKEN:-}" ]; then
     echo "WARNING: listening on all interfaces with no auth_token set."
     echo "         Anyone who can reach this host on port $PORT can change your"
-    echo "         Apache config and restart it. Set bind to 127.0.0.1, or set"
-    echo "         auth_token in config.php, if this network is not trusted."
+    echo "         Apache config and restart it. Removing worktrees works only"
+    echo "         from this machine until auth_token is set. Set bind to"
+    echo "         127.0.0.1, or set auth_token in config.php, if this network"
+    echo "         is not trusted."
     echo
 fi
 
@@ -52,4 +83,6 @@ echo
 echo "Ctrl-C to stop."
 echo
 
+# Several workers, so slow requests (removing a worktree) do not queue the rest.
+export PHP_CLI_SERVER_WORKERS="${WM_WORKERS:-4}"
 exec php -S "$BIND:$PORT" -t "$APP_DIR" "$APP_DIR/server.php"

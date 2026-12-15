@@ -32,6 +32,13 @@ function wm_default_config(): array
         'bind' => '0.0.0.0',
         'port' => 9999,
         'auth_token' => null,
+
+        /*
+         * Host names, besides IP addresses, localhost and this machine's own
+         * name, that the manager may be opened under. Requests naming any
+         * other host are refused, which defeats DNS rebinding.
+         */
+        'allowed_hosts' => [],
         'worktree_dir' => '.worktrees',
 
         /*
@@ -737,4 +744,292 @@ function wm_detect_host_ip(): string
     }
 
     return '127.0.0.1';
+}
+
+/**
+ * Why a worktree may not be removed, or null when it may.
+ *
+ * Removing deletes the folder, so the bar is high: the path must be a worktree
+ * git reports for this repository (never the main checkout), and any service
+ * still serving it must be stopped first, so a running preview cannot vanish
+ * from under someone using it.
+ *
+ * Stopped is not enough: Apache keeps serving a stopped service until Apply,
+ * so a path the live config still names is refused too.
+ *
+ * @param  list<array{path: string, enabled?: bool, ...}>  $services
+ * @param  list<string>  $allowedPaths  Worktrees git reports, main checkout excluded
+ * @param  list<string>  $servedPaths  DocumentRoots in the config Apache is running
+ * @param  list<string>  $removingPaths  Worktrees another request is removing
+ */
+function wm_removal_blocker(
+    string $path,
+    array $services,
+    array $allowedPaths,
+    ?string $repoRoot,
+    array $servedPaths = [],
+    array $removingPaths = [],
+): ?string {
+    $path = rtrim(trim($path), '/');
+
+    if ($path === '' || ! wm_is_safe_for_config($path)) {
+        return 'That is not a valid worktree path.';
+    }
+
+    $real = realpath($path) ?: $path;
+
+    if ($repoRoot !== null && $real === (realpath($repoRoot) ?: $repoRoot)) {
+        return 'The main checkout cannot be removed.';
+    }
+
+    $allowed = array_map(static fn (string $p): string => realpath($p) ?: rtrim($p, '/'), $allowedPaths);
+
+    if (! in_array($real, $allowed, true)) {
+        return 'That path is not a worktree of this repository.';
+    }
+
+    foreach ($services as $service) {
+        $servicePath = realpath((string) $service['path']) ?: rtrim((string) $service['path'], '/');
+
+        if ($servicePath === $real && ($service['enabled'] ?? true) !== false) {
+            return sprintf('"%s" is still running. Stop it before removing the worktree.', $service['name'] ?? basename($real));
+        }
+    }
+
+    if (wm_path_in($real, $removingPaths)) {
+        return sprintf('"%s" is already being removed.', basename($real));
+    }
+
+    if (wm_path_served($real, $servedPaths)) {
+        return sprintf(
+            'Apache still serves "%s". Apply changes to stop it, or delete its vhost if you added one by hand, before removing the worktree.',
+            basename($real)
+        );
+    }
+
+    return null;
+}
+
+/**
+ * True when $path names the same folder as one of $paths, symlinks and trailing slashes aside.
+ *
+ * @param  list<string>  $paths
+ */
+function wm_path_in(string $path, array $paths): bool
+{
+    $path = realpath($path) ?: rtrim($path, '/');
+
+    foreach ($paths as $candidate) {
+        if ((realpath($candidate) ?: rtrim($candidate, '/')) === $path) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/**
+ * True when Apache serves $path or a folder inside it, given its DocumentRoots.
+ *
+ * @param  list<string>  $documentRoots
+ */
+function wm_path_served(string $path, array $documentRoots): bool
+{
+    $path = realpath($path) ?: rtrim($path, '/');
+
+    foreach ($documentRoots as $root) {
+        $root = realpath($root) ?: rtrim($root, '/');
+
+        if ($root === $path || str_starts_with($root, $path.'/')) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/**
+ * Every DocumentRoot in an Apache config file and the files it includes.
+ *
+ * Covers vhosts added by hand as well as the managed file, so a worktree Apache
+ * serves from anywhere in its config counts as served. Unreadable files are
+ * skipped; relative Include paths resolve against ServerRoot.
+ *
+ * @param  array<string, true>  $seen  Files already read, to stop include loops
+ * @return list<string>
+ */
+function wm_conf_document_roots(string $file, ?string $serverRoot = null, array &$seen = [], int $depth = 0): array
+{
+    $real = realpath($file);
+
+    if ($real === false || isset($seen[$real]) || $depth > 8 || ! is_readable($real)) {
+        return [];
+    }
+
+    $seen[$real] = true;
+    $roots = [];
+
+    foreach (preg_split('/\R/', (string) file_get_contents($real)) ?: [] as $line) {
+        if (! preg_match('/^\s*(ServerRoot|DocumentRoot|Include|IncludeOptional)\s+"?([^"]+?)"?\s*$/i', $line, $match)) {
+            continue;
+        }
+
+        $directive = strtolower($match[1]);
+        $value = $match[2];
+
+        if ($directive === 'serverroot') {
+            $serverRoot ??= rtrim($value, '/');
+        } elseif ($directive === 'documentroot') {
+            $roots[] = rtrim($value, '/');
+        } else {
+            $pattern = str_starts_with($value, '/') ? $value : ($serverRoot ?? dirname($real)).'/'.$value;
+
+            foreach (glob($pattern) ?: [] as $included) {
+                $paths = is_dir($included) ? (glob($included.'/*') ?: []) : [$included];
+
+                foreach ($paths as $path) {
+                    array_push($roots, ...wm_conf_document_roots($path, $serverRoot, $seen, $depth + 1));
+                }
+            }
+        }
+    }
+
+    return $roots;
+}
+
+/**
+ * True when worktrees may be removed by this request.
+ *
+ * Removal deletes uncommitted work, so without an auth_token it is allowed
+ * only from this machine: over loopback, or from one of its own addresses,
+ * which is where a browser on this machine comes from when it opens the LAN IP.
+ *
+ * @param  list<string>  $ownAddresses
+ */
+function wm_removal_allowed(?string $authToken, string $remoteAddr, array $ownAddresses = []): bool
+{
+    if ($authToken !== null && $authToken !== '') {
+        return true;
+    }
+
+    $addr = strtolower($remoteAddr);
+    $addr = str_starts_with($addr, '::ffff:') ? substr($addr, 7) : $addr;
+
+    return $addr === '::1'
+        || str_starts_with($addr, '127.')
+        || ($addr !== '' && in_array($addr, array_map('strtolower', $ownAddresses), true));
+}
+
+/**
+ * Every address assigned to this machine's interfaces.
+ *
+ * @return list<string>
+ */
+function wm_own_addresses(): array
+{
+    preg_match_all('/\binet6?\s+([0-9a-f.:]+)/i', (string) @shell_exec('ip -o addr show 2>/dev/null'), $matches);
+
+    return $matches[1];
+}
+
+/**
+ * True when the Host header names this manager rather than some other site.
+ *
+ * Under DNS rebinding an attacker's own domain resolves to this machine and the
+ * browser sends that domain as Host. Only IP addresses, localhost, this
+ * machine's own name and configured names are accepted.
+ *
+ * @param  list<string>  $allowedHosts
+ */
+function wm_host_allowed(string $host, array $allowedHosts, string $machineName): bool
+{
+    $host = strtolower(trim($host));
+    $name = preg_match('/^\[(.+)\](:\d+)?$/', $host, $match) === 1
+        ? $match[1]
+        : (string) preg_replace('/:\d+$/', '', $host);
+
+    if ($name === '') {
+        return false;
+    }
+
+    if (filter_var($name, FILTER_VALIDATE_IP) !== false || $name === 'localhost' || str_ends_with($name, '.localhost')) {
+        return true;
+    }
+
+    $machineName = strtolower($machineName);
+    $accepted = array_map('strtolower', [...$allowedHosts, $machineName, explode('.', $machineName)[0]]);
+
+    return in_array($name, array_filter($accepted), true);
+}
+
+/**
+ * The first folder under $path this process cannot delete, or null when there is none.
+ *
+ * git worktree remove deletes as it goes, so a folder Apache created (owned by
+ * another user, typically under storage/ or bootstrap/cache) would stop it
+ * halfway and leave a broken worktree. Checking first keeps removal all or nothing.
+ */
+function wm_unremovable_dir(string $path): ?string
+{
+    $found = trim((string) @shell_exec(
+        'find '.escapeshellarg($path).' -type d \\( ! -readable -o ! -executable -o \\( ! -writable ! -empty \\) \\) -print -quit 2>/dev/null'
+    ));
+
+    return $found === '' ? null : $found;
+}
+
+/**
+ * Why a state-changing API request must be refused as cross-site, or null to allow it.
+ *
+ * A JSON Content-Type cannot be sent cross-site without a CORS preflight, which
+ * this server never grants, so a form on another site cannot reach the API.
+ * A browser that sends Origin must also name this host.
+ */
+function wm_cross_site_blocker(?string $contentType, ?string $origin, string $host): ?string
+{
+    if (! str_starts_with(strtolower(trim((string) $contentType)), 'application/json')) {
+        return 'Requests that change anything must be sent as application/json.';
+    }
+
+    if ($origin === null || $origin === '') {
+        return null;
+    }
+
+    $parts = parse_url($origin);
+    $originHost = isset($parts['host'])
+        ? $parts['host'].(isset($parts['port']) ? ':'.$parts['port'] : '')
+        : null;
+
+    return strcasecmp((string) $originHost, $host) === 0
+        ? null
+        : 'Cross-site request refused.';
+}
+
+/**
+ * True when `git worktree remove` refused only because the worktree has local changes.
+ *
+ * That refusal is the one worth offering a forced retry for: it protects work
+ * that exists nowhere else. Any other failure (locked, permissions) is reported as is.
+ */
+function wm_remove_needs_force(string $gitOutput): bool
+{
+    return str_contains($gitOutput, 'contains modified or untracked files')
+        || str_contains($gitOutput, 'use --force to delete it');
+}
+
+/**
+ * Human-readable size from a count of KiB, as `du -sk` reports it.
+ */
+function wm_format_kib(int $kib): string
+{
+    $units = ['KB', 'MB', 'GB', 'TB'];
+    $size = (float) $kib;
+    $unit = 0;
+
+    while ($size >= 1024 && $unit < count($units) - 1) {
+        $size /= 1024;
+        $unit++;
+    }
+
+    return ($unit === 0 ? (string) (int) $size : number_format($size, 1)).' '.$units[$unit];
 }

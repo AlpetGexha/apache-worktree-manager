@@ -22,8 +22,8 @@ This tool keeps those three things in sync and gives you a button.
   the config is bad, so a mistake cannot leave you without a web server
 - Keeps timestamped backups of every config it replaces
 
-It does **not** create or delete git worktrees. You make those with
-`git worktree add`; this manages how they are served.
+It does **not** create git worktrees. You make those with `git worktree add`;
+this manages how they are served, and can remove one when you are done with it.
 
 ## Requirements
 
@@ -63,6 +63,24 @@ config test.
 On first run the app imports whatever worktree vhosts you already have, so an
 existing hand-rolled setup is adopted rather than wiped.
 
+### Run it on boot
+
+`start.sh` stops when your terminal does. To keep the manager up across reboots
+and crashes, install it as a systemd service:
+
+```bash
+sudo ./install-service.sh                  # runs as the user who called sudo
+sudo ./install-service.sh --user alice     # or as someone else
+journalctl -u worktree-manager -f          # logs
+```
+
+It renders `bin/worktree-manager.service.template` into
+`/etc/systemd/system/worktree-manager.service`, enables it and starts it, with
+`Restart=on-failure`. Bind and port come from `config.php` as usual. The service
+user needs the sudoers rule too, so run `sudo ./install.sh --user alice` if it
+is not the user you installed as. Pass `--name` to pick another unit name, and
+the same name to `uninstall.sh --service-name` to remove it.
+
 ## Usage
 
 Start it, open `http://localhost:9999`, and you get one row per worktree.
@@ -73,6 +91,13 @@ Start it, open `http://localhost:9999`, and you get one row per worktree.
 - **Stop** — unbinds the port and removes the vhost, but keeps the entry so the
   port stays reserved. **Start** puts it back.
 - **Delete** — removes the service. Your worktree and its files are untouched.
+- **Remove** — on a stopped service, or under **Not served**, runs
+  `git worktree remove` and deletes the folder (`vendor/` and `node_modules/`
+  included) to free disk space. The branch is kept. A running service must be
+  stopped first. If the worktree has uncommitted changes you are asked a second
+  time before they are thrown away.
+- **Not served** filter — every worktree git knows about that has no port here,
+  with **Serve** to give it the next free port, or **Remove**.
 - **Preview config** — see exactly what will be written before you commit to it.
 - **Apply** — writes the config and restarts Apache.
 
@@ -127,6 +152,31 @@ port. Set `worktree_dir` in `config.php` to put worktrees somewhere other than
 Nothing reaches Apache until you press **Apply**. Until then edits are saved
 locally and the page tells you changes are not live yet.
 
+## The `/worktree` skill for Claude Code
+
+`skills/worktree/` is a [Claude Code](https://claude.com/claude-code) skill that
+does the whole create flow in one step: `/worktree checkout-redesign` makes the
+worktree, creates the writable dirs, copies `.env`, runs `composer install`,
+registers it here on the next free port and presses Apply. It runs
+`skills/worktree/scripts/new-worktree.sh`, which you can also call yourself.
+
+Install it by linking it into your skills folder, so it stays in step with this
+checkout:
+
+```bash
+ln -s "$PWD/skills/worktree" ~/.claude/skills/worktree
+```
+
+It reads the repository, port range, writable dirs and auth token from this
+tool's config, and talks to the manager on `127.0.0.1:<port>`, so the manager
+must be running. Project settings go in `skills/worktree/local.env`, which is
+gitignored:
+
+```bash
+WT_BASE=origin/develop                       # base for new branches (default origin/HEAD)
+WT_COPY=".env storage/installed"             # files copied from the main checkout (default .env)
+```
+
 ## Configuration
 
 Everything is auto-detected. To override anything:
@@ -160,6 +210,7 @@ built-in defaults  ->  auto-detection  ->  config.php  ->  environment
 | `bind` | `0.0.0.0` | Interface the app listens on |
 | `port` | `9999` | Port the app listens on |
 | `auth_token` | none | Shared secret; see Security |
+| `allowed_hosts` | none | Host names the app may be opened under, besides IPs, `localhost` and the machine's name |
 
 Run `php bin/doctor.php` any time to see the resolved values, which source they
 came from, and whether anything is broken.
@@ -176,6 +227,18 @@ Set `docroot_suffix` to whatever your framework serves from — `web` for Drupal
 which means anyone who can reach your machine on port 9999 can change your
 Apache config and restart it. That is fine on a laptop behind a firewall and a
 bad idea on a shared network.
+
+Removing a worktree deletes its files, uncommitted changes included, so without
+an `auth_token` it works only from the manager's own machine. Set a token to
+allow it from others.
+
+The app answers only to IP addresses, `localhost` and the machine's own name,
+which stops a web page from reaching it through DNS rebinding. To open it under
+another name, list that name in `allowed_hosts`.
+
+Before removing a worktree, the app checks every `DocumentRoot` in Apache's
+main config and the files it includes, so a worktree served by a vhost you
+added by hand cannot be removed while Apache serves it.
 
 Two ways to lock it down, in `config.php`:
 
@@ -240,6 +303,8 @@ directives on a reload.
 | `bin/doctor.php` | Prints resolved config and checks the environment |
 | `bin/dump-config.php` | Config as shell variables, for the install scripts |
 | `install.sh` / `uninstall.sh` | Privileged setup and teardown |
+| `install-service.sh` | Installs the systemd unit from `bin/worktree-manager.service.template` |
+| `skills/worktree/` | The `/worktree` Claude Code skill and its script |
 | `start.sh` | Launcher |
 | `tests.php` | Assertions over `lib.php` |
 | `services.json` | Local state. Gitignored, rebuilt on first run |
@@ -309,8 +374,8 @@ worktrees can be served. Check `repo_root` is the repository you think it is.
 sudo ./uninstall.sh
 ```
 
-Removes the helper, the sudoers rule and the managed config, then restarts
-Apache. Your worktrees, their files and this directory are left alone.
+Removes the systemd unit, the helper, the sudoers rule and the managed config,
+then restarts Apache. Your worktrees, their files and this directory are left alone.
 
 ## License
 

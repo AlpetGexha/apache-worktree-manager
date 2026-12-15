@@ -16,20 +16,31 @@ $config = wm_config(__DIR__);
 
 const STATE_FILE = __DIR__.'/services.json';
 
+/** Seconds after which a removal marker is treated as left behind by a crashed request. */
+const REMOVAL_MARKER_TTL = 900;
+
 /**
- * @return array{host_ip: string, services: list<array<string, mixed>>}
+ * @return array{host_ip: string, services: list<array<string, mixed>>, removing: array<string, int>}
  */
 function wm_load_state(array $config): array
 {
     if (is_file(STATE_FILE)) {
         $decoded = json_decode((string) file_get_contents(STATE_FILE), true);
 
-        if (is_array($decoded) && isset($decoded['services'])) {
-            return [
-                'host_ip' => (string) ($decoded['host_ip'] ?? wm_detect_host_ip()),
-                'services' => array_values($decoded['services']),
-            ];
+        // Never fall through to the first-run import here: that would replace
+        // the saved services with whatever Apache last had.
+        if (! is_array($decoded) || ! isset($decoded['services'])) {
+            wm_json(['errors' => [sprintf('%s is not valid JSON. Fix or delete it, then reload.', STATE_FILE)]], 500);
         }
+
+        return [
+            'host_ip' => (string) ($decoded['host_ip'] ?? wm_detect_host_ip()),
+            'services' => array_values($decoded['services']),
+            'removing' => array_filter(
+                (array) ($decoded['removing'] ?? []),
+                static fn (mixed $since): bool => (int) $since > time() - REMOVAL_MARKER_TTL
+            ),
+        ];
     }
 
     // First run: adopt whatever is already configured in Apache.
@@ -37,18 +48,95 @@ function wm_load_state(array $config): array
         ? wm_import_config((string) file_get_contents($config['managed_conf']), $config)
         : [];
 
-    $state = ['host_ip' => wm_detect_host_ip(), 'services' => $existing];
+    $state = ['host_ip' => wm_detect_host_ip(), 'services' => $existing, 'removing' => []];
     wm_save_state($state);
 
     return $state;
 }
 
+/**
+ * Write services.json atomically: readers that do not take the lock see the
+ * old file or the new one, never a half-written one.
+ */
 function wm_save_state(array $state): void
 {
-    file_put_contents(
-        STATE_FILE,
-        json_encode($state, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES).PHP_EOL
-    );
+    if (($state['removing'] ?? []) === []) {
+        unset($state['removing']);
+    }
+
+    $temp = STATE_FILE.'.'.getmypid().'.tmp';
+    $json = json_encode($state, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+
+    // A failed or short write must never replace the good file.
+    if ($json === false || @file_put_contents($temp, $json.PHP_EOL) === false) {
+        @unlink($temp);
+        wm_json(['errors' => [sprintf('Could not write %s, so the change was not saved. Check that %s is writable by %s.', STATE_FILE, __DIR__, wm_process_user())]], 500);
+    }
+
+    @chmod($temp, is_file(STATE_FILE) ? fileperms(STATE_FILE) & 0777 : 0644);
+
+    if (! @rename($temp, STATE_FILE)) {
+        @unlink($temp);
+        wm_json(['errors' => [sprintf('Could not replace %s, so the change was not saved. Check that %s is writable by %s.', STATE_FILE, __DIR__, wm_process_user())]], 500);
+    }
+}
+
+/**
+ * Hold an exclusive lock on services.json, so parallel workers cannot overwrite
+ * each other's changes. Call it before loading state. It is held until the
+ * request ends, or until called with false.
+ */
+function wm_lock_state(bool $locked = true): void
+{
+    static $handle = null;
+
+    if ($locked && $handle === null) {
+        $handle = @fopen(STATE_FILE.'.lock', 'c');
+
+        if ($handle === false || ! flock($handle, LOCK_EX)) {
+            $handle = null;
+            wm_json(['errors' => [sprintf('Could not lock %s.lock. Check that %s is writable by %s.', STATE_FILE, __DIR__, wm_process_user())]], 500);
+        }
+    } elseif (! $locked && $handle !== null) {
+        flock($handle, LOCK_UN);
+        fclose($handle);
+        $handle = null;
+    }
+}
+
+/**
+ * DocumentRoots in the config Apache is running now: the managed file, which
+ * Apply has not yet changed, plus the main config and every file it includes,
+ * where vhosts added by hand live.
+ *
+ * @return list<string>
+ */
+function wm_served_paths(array $config): array
+{
+    static $cache = null;
+
+    if ($cache === null) {
+        $seen = [];
+        $cache = [];
+
+        foreach ([$config['main_conf'], $config['managed_conf']] as $file) {
+            if ($file !== null) {
+                array_push($cache, ...wm_conf_document_roots((string) $file, null, $seen));
+            }
+        }
+    }
+
+    return $cache;
+}
+
+/**
+ * Refuse a change to a service whose worktree is being removed.
+ */
+function wm_refuse_if_removing(array $state, string $path): void
+{
+    if (wm_path_in($path, array_keys($state['removing']))) {
+        wm_json(['errors' => [sprintf('"%s" is being removed.', basename($path))]], 409);
+    }
 }
 
 function wm_json(array $payload, int $status = 200): never
@@ -188,6 +276,8 @@ function wm_branch_state(array $config): array
 function wm_build_view(array $state, array $config): array
 {
     $gitWorktrees = wm_git_worktrees($config);
+    $servedPaths = wm_served_paths($config);
+    $removing = array_keys($state['removing'] ?? []);
     $configured = [];
     $view = [];
 
@@ -200,6 +290,8 @@ function wm_build_view(array $state, array $config): array
         $service['url'] = sprintf('http://%s:%d', $state['host_ip'], $service['port']);
         $service['live'] = wm_port_in_use($service['port']);
         $service['orphaned'] = ! is_dir($path);
+        $service['served'] = wm_path_served($path, $servedPaths);
+        $service['removing'] = wm_path_in($path, $removing);
 
         $view[] = $service;
     }
@@ -207,7 +299,13 @@ function wm_build_view(array $state, array $config): array
     $available = [];
     foreach ($gitWorktrees as $path => $branch) {
         if (! isset($configured[$path])) {
-            $available[] = ['path' => $path, 'branch' => $branch, 'name' => basename($path)];
+            $available[] = [
+                'path' => $path,
+                'branch' => $branch,
+                'name' => basename($path),
+                'removing' => wm_path_in($path, $removing),
+                'served' => wm_path_served($path, $servedPaths),
+            ];
         }
     }
 
@@ -225,6 +323,7 @@ function wm_build_view(array $state, array $config): array
         'problems' => wm_config_problems($config),
         'stale' => wm_stale_worktrees($config),
         'rail' => wm_build_rail($view, $config),
+        'can_remove' => wm_removal_allowed($config['auth_token'], (string) ($_SERVER['REMOTE_ADDR'] ?? ''), wm_own_addresses()),
     ];
 }
 
@@ -368,6 +467,14 @@ function wm_run_apply(array $config): array
 $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 
+// Refuse requests addressed to another site's name, which is what DNS
+// rebinding looks like from here. Checked before anything else is served.
+if (! wm_host_allowed((string) ($_SERVER['HTTP_HOST'] ?? ''), (array) $config['allowed_hosts'], (string) gethostname())) {
+    http_response_code(421);
+    header('Content-Type: text/plain');
+    exit("This manager does not answer to that host name.\n\nOpen it by IP address, or add the name to allowed_hosts in config.php.\n");
+}
+
 // Optional shared-secret auth. Off unless auth_token is configured; see README.
 if ($config['auth_token'] !== null && $config['auth_token'] !== '') {
     $supplied = $_SERVER['HTTP_X_WM_TOKEN'] ?? ($_GET['token'] ?? '');
@@ -412,6 +519,21 @@ if (! str_starts_with($path, '/api/')) {
     exit;
 }
 
+if ($method !== 'GET') {
+    $crossSite = wm_cross_site_blocker(
+        $_SERVER['CONTENT_TYPE'] ?? $_SERVER['HTTP_CONTENT_TYPE'] ?? null,
+        $_SERVER['HTTP_ORIGIN'] ?? null,
+        (string) ($_SERVER['HTTP_HOST'] ?? '')
+    );
+
+    if ($crossSite !== null) {
+        wm_json(['errors' => [$crossSite]], 403);
+    }
+
+    // Removal releases the lock while git runs, so several can run at once.
+    wm_lock_state();
+}
+
 $state = wm_load_state($config);
 $input = json_decode((string) file_get_contents('php://input'), true) ?: [];
 $allowedPaths = array_keys(wm_git_worktrees($config));
@@ -442,6 +564,7 @@ switch (true) {
             'port' => (int) ($input['port'] ?? 0),
         ];
 
+        wm_refuse_if_removing($state, $service['path']);
         $errors = wm_validate($service, $state['services'], $config, $allowedPaths);
 
         if ($errors === [] && wm_port_in_use($service['port']) && ! wm_port_is_ours($service['port'], $config)) {
@@ -475,6 +598,7 @@ switch (true) {
         }
 
         $original = $state['services'][$index];
+        wm_refuse_if_removing($state, $original['path']);
         $service = [
             'id' => $match[1],
             'name' => $original['name'],
@@ -488,6 +612,7 @@ switch (true) {
             static fn (array $s): bool => $s['id'] !== $match[1]
         ));
 
+        wm_refuse_if_removing($state, $service['path']);
         $errors = wm_validate($service, $others, $config, $allowedPaths);
 
         if ($errors === []
@@ -509,6 +634,51 @@ switch (true) {
 
         // no break
 
+    case $path === '/api/services/swap' && $method === 'POST':
+        $indexes = [];
+        foreach ([(string) ($input['a'] ?? ''), (string) ($input['b'] ?? '')] as $id) {
+            foreach ($state['services'] as $i => $existing) {
+                if ($existing['id'] === $id) {
+                    $indexes[] = $i;
+                }
+            }
+        }
+
+        if (count($indexes) !== 2 || $indexes[0] === $indexes[1]) {
+            wm_json(['errors' => ['Pick two different services to swap.']], 422);
+        }
+
+        [$first, $second] = $indexes;
+        wm_refuse_if_removing($state, $state['services'][$first]['path']);
+        wm_refuse_if_removing($state, $state['services'][$second]['path']);
+
+        // A stopped service's port may have been taken since; a running
+        // service moving onto it would stop Apache from starting on Apply.
+        foreach ([[$first, $second], [$second, $first]] as [$mover, $from]) {
+            $newPort = (int) $state['services'][$from]['port'];
+
+            if (($state['services'][$mover]['enabled'] ?? true) !== false
+                && wm_port_in_use($newPort)
+                && ! wm_port_is_ours($newPort, $config)) {
+                wm_json(['errors' => [
+                    sprintf('Port %d is in use by another process, so %s cannot move to it.', $newPort, $state['services'][$mover]['name']),
+                ]], 422);
+            }
+        }
+
+        $firstPort = $state['services'][$first]['port'];
+        $state['services'][$first]['port'] = $state['services'][$second]['port'];
+        $state['services'][$second]['port'] = $firstPort;
+        wm_save_state($state);
+
+        $warnings = array_filter([
+            wm_sync_env($state['services'][$first]['path'], sprintf('http://%s:%d', $state['host_ip'], $state['services'][$first]['port'])),
+            wm_sync_env($state['services'][$second]['path'], sprintf('http://%s:%d', $state['host_ip'], $state['services'][$second]['port'])),
+        ]);
+        wm_json(['view' => wm_build_view($state, $config), 'warning' => $warnings === [] ? null : implode(' ', $warnings)]);
+
+        // no break
+
     case preg_match('#^/api/services/([a-z0-9-]+)/toggle$#', $path, $match) === 1 && $method === 'POST':
         $found = false;
 
@@ -518,6 +688,7 @@ switch (true) {
             }
 
             $found = true;
+            wm_refuse_if_removing($state, $existing['path']);
             $starting = ($existing['enabled'] ?? true) === false;
 
             // Starting re-binds the port; refuse only if something outside our
@@ -549,6 +720,87 @@ switch (true) {
         ));
         wm_save_state($state);
         wm_json(['view' => wm_build_view($state, $config)]);
+
+        // no break
+
+    case $path === '/api/worktrees/remove' && $method === 'POST':
+        if (! wm_removal_allowed($config['auth_token'], (string) ($_SERVER['REMOTE_ADDR'] ?? ''), wm_own_addresses())) {
+            wm_json(['errors' => [
+                'Removing worktrees deletes files, so without auth_token it works only on this machine. Set auth_token in config.php to allow it from others.',
+            ]], 403);
+        }
+
+        $target = rtrim(trim((string) ($input['path'] ?? '')), '/');
+        $blocker = wm_removal_blocker(
+            $target,
+            $state['services'],
+            $allowedPaths,
+            $config['repo_root'],
+            wm_served_paths($config),
+            array_keys($state['removing'])
+        );
+
+        if ($blocker !== null) {
+            wm_json(['errors' => [$blocker]], 422);
+        }
+
+        $real = (string) realpath($target);
+        $unremovable = wm_unremovable_dir($real);
+
+        if ($unremovable !== null) {
+            $user = wm_process_user();
+            wm_json(['errors' => [sprintf(
+                "%s cannot be deleted by '%s' (Apache probably created it), so git would remove only part of the worktree. Nothing was deleted. Take ownership first:  sudo chown -R %s %s",
+                $unremovable,
+                $user,
+                $user,
+                $real
+            )]], 422);
+        }
+
+        // Mark the worktree as being removed, so no request starts, swaps or
+        // re-adds its service while git deletes it, then let other requests run.
+        $state['removing'][$real] = time();
+        wm_save_state($state);
+        wm_lock_state(false);
+
+        $sizeKib = (int) trim((string) @shell_exec('du -sk '.escapeshellarg($real).' 2>/dev/null | cut -f1'));
+
+        $output = [];
+        $exitCode = 0;
+        // LC_ALL=C keeps git's refusal in English, which wm_remove_needs_force matches.
+        exec(
+            'LC_ALL=C git -C '.escapeshellarg((string) $config['repo_root']).' worktree remove '
+                .(($input['force'] ?? false) === true ? '--force ' : '')
+                .escapeshellarg($real).' 2>&1',
+            $output,
+            $exitCode
+        );
+        $text = implode("\n", $output);
+
+        wm_lock_state();
+        $state = wm_load_state($config);
+        unset($state['removing'][$real]);
+
+        if ($exitCode !== 0) {
+            wm_save_state($state);
+            wm_json([
+                'errors' => [$text !== '' ? $text : 'git worktree remove failed.'],
+                'needs_force' => wm_remove_needs_force($text),
+            ], 422);
+        }
+
+        // The stopped service that pointed here has nothing left to serve.
+        $state['services'] = array_values(array_filter(
+            $state['services'],
+            static fn (array $s): bool => ! in_array(rtrim($s['path'], '/'), [$real, $target], true)
+        ));
+        wm_save_state($state);
+
+        wm_json([
+            'view' => wm_build_view($state, $config),
+            'freed' => $sizeKib > 0 ? wm_format_kib($sizeKib) : null,
+        ]);
 
         // no break
 

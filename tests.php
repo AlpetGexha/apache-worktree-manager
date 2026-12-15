@@ -610,6 +610,140 @@ check('flags a missing apachectl', function () {
     assertContains('Apache not found', implode(' ', $problems));
 });
 
+group('wm_removal_blocker');
+$removeRoot = sys_get_temp_dir().'/wm-remove-'.getmypid();
+@mkdir($removeRoot.'/.worktrees/feature-a', 0777, true);
+$removeTree = $removeRoot.'/.worktrees/feature-a';
+check('allows a listed worktree with no service', fn () => assertSame(
+    null,
+    wm_removal_blocker($removeTree, [], [$removeTree], $removeRoot)
+));
+check('allows a worktree whose service is stopped', fn () => assertSame(
+    null,
+    wm_removal_blocker($removeTree.'/', [['name' => 'a', 'path' => $removeTree, 'enabled' => false]], [$removeTree], $removeRoot)
+));
+check('refuses a worktree whose service is running', function () use ($removeTree, $removeRoot) {
+    $blocker = wm_removal_blocker($removeTree, [['name' => 'a', 'path' => $removeTree, 'enabled' => true]], [$removeTree], $removeRoot);
+    assertContains('Stop it before removing', (string) $blocker);
+});
+check('treats a service without an enabled flag as running', function () use ($removeTree, $removeRoot) {
+    assertContains('still running', (string) wm_removal_blocker($removeTree, [['name' => 'a', 'path' => $removeTree]], [$removeTree], $removeRoot));
+});
+check('refuses the main checkout even if listed', function () use ($removeRoot) {
+    assertContains('main checkout', (string) wm_removal_blocker($removeRoot, [], [$removeRoot], $removeRoot));
+});
+check('refuses a path git does not report', function () use ($removeRoot) {
+    assertContains('not a worktree', (string) wm_removal_blocker('/etc', [], [$removeRoot.'/.worktrees/feature-a'], $removeRoot));
+});
+check('refuses an empty or unsafe path', function () use ($removeRoot) {
+    assertContains('not a valid', (string) wm_removal_blocker('', [], [], $removeRoot));
+    assertContains('not a valid', (string) wm_removal_blocker("/tmp/x\ny", [], ["/tmp/x\ny"], $removeRoot));
+});
+check('refuses a stopped worktree Apache still serves until Apply', function () use ($removeTree, $removeRoot) {
+    $services = [['name' => 'a', 'path' => $removeTree, 'enabled' => false]];
+    assertContains('Apply changes', (string) wm_removal_blocker($removeTree, $services, [$removeTree], $removeRoot, [$removeTree.'/']));
+});
+check('refuses a worktree another request is already removing', function () use ($removeTree, $removeRoot) {
+    assertContains('already being removed', (string) wm_removal_blocker($removeTree, [], [$removeTree], $removeRoot, [], [$removeTree]));
+});
+
+group('wm_unremovable_dir');
+check('allows a tree this user can delete', fn () => assertSame(null, wm_unremovable_dir($removeTree)));
+check('finds a non-empty folder this user cannot write', function () use ($removeTree) {
+    if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+        return; // root can delete anything, so nothing is unremovable
+    }
+    @mkdir($removeTree.'/storage/cache', 0777, true);
+    touch($removeTree.'/storage/cache/item');
+    chmod($removeTree.'/storage/cache', 0555);
+    $found = wm_unremovable_dir($removeTree);
+    chmod($removeTree.'/storage/cache', 0755);
+    unlink($removeTree.'/storage/cache/item');
+    rmdir($removeTree.'/storage/cache');
+    rmdir($removeTree.'/storage');
+    assertSame($removeTree.'/storage/cache', $found);
+});
+@rmdir($removeTree);
+@rmdir($removeRoot.'/.worktrees');
+@rmdir($removeRoot);
+
+group('wm_path_served');
+check('matches a DocumentRoot inside the worktree', fn () => assertSame(true, wm_path_served('/srv/wt/a', ['/srv/wt/a/public'])));
+check('matches the worktree itself', fn () => assertSame(true, wm_path_served('/srv/wt/a/', ['/srv/wt/a'])));
+check('ignores a parent DocumentRoot and a sibling with a shared prefix', fn () => assertSame(false, wm_path_served('/srv/wt/a', ['/srv', '/srv/wt/ab/public'])));
+
+group('wm_conf_document_roots');
+$confDir = sys_get_temp_dir().'/wm-conf-'.getmypid();
+@mkdir($confDir.'/extra', 0777, true);
+file_put_contents($confDir.'/httpd.conf', "ServerRoot \"$confDir\"\nDocumentRoot \"/srv/htdocs\"\n# DocumentRoot /srv/commented\nInclude extra/*.conf\nIncludeOptional extra/missing-*.conf\n");
+file_put_contents($confDir.'/extra/vhosts.conf', "<VirtualHost *:8090>\n    DocumentRoot /srv/wt/demo/public/\n</VirtualHost>\nInclude $confDir/httpd.conf\n");
+check('follows includes relative to ServerRoot, skipping comments and loops', fn () => assertSame(
+    ['/srv/htdocs', '/srv/wt/demo/public'],
+    wm_conf_document_roots($confDir.'/httpd.conf')
+));
+check('returns nothing for a missing file', fn () => assertSame([], wm_conf_document_roots($confDir.'/nope.conf')));
+unlink($confDir.'/extra/vhosts.conf');
+unlink($confDir.'/httpd.conf');
+rmdir($confDir.'/extra');
+rmdir($confDir);
+
+group('wm_removal_allowed');
+check('allows loopback without a token', function () {
+    assertSame(true, wm_removal_allowed(null, '127.0.0.1'));
+    assertSame(true, wm_removal_allowed('', '::1'));
+    assertSame(true, wm_removal_allowed(null, '::ffff:127.0.0.1'));
+});
+check('refuses another machine without a token', fn () => assertSame(false, wm_removal_allowed(null, '10.100.20.8', ['10.100.20.57'])));
+check('allows this machine over its own LAN address', function () {
+    assertSame(true, wm_removal_allowed(null, '10.100.20.57', ['127.0.0.1', '10.100.20.57']));
+    assertSame(true, wm_removal_allowed(null, '::ffff:10.100.20.57', ['10.100.20.57']));
+});
+check('refuses an empty client address', fn () => assertSame(false, wm_removal_allowed(null, '', [''])));
+check('allows any machine once a token is set', fn () => assertSame(true, wm_removal_allowed('s3cret', '10.100.20.8')));
+
+group('wm_host_allowed');
+check('accepts IP addresses with or without a port', function () {
+    assertSame(true, wm_host_allowed('10.100.20.57:9999', [], 'devbox'));
+    assertSame(true, wm_host_allowed('[::1]:9999', [], 'devbox'));
+    assertSame(true, wm_host_allowed('127.0.0.1', [], 'devbox'));
+});
+check('accepts localhost and the machine name', function () {
+    assertSame(true, wm_host_allowed('localhost:9999', [], 'devbox'));
+    assertSame(true, wm_host_allowed('DevBox:9999', [], 'devbox.corp.lan'));
+    assertSame(true, wm_host_allowed('devbox.corp.lan:9999', [], 'devbox.corp.lan'));
+});
+check('accepts configured names', fn () => assertSame(true, wm_host_allowed('wm.team.lan:9999', ['wm.team.lan'], 'devbox')));
+check('refuses any other name, as DNS rebinding sends', function () {
+    assertSame(false, wm_host_allowed('evil.test:9999', [], 'devbox'));
+    assertSame(false, wm_host_allowed('', [], 'devbox'));
+    assertSame(false, wm_host_allowed('devbox.evil.test', [], 'devbox'));
+});
+
+group('wm_cross_site_blocker');
+check('allows JSON from the same origin', fn () => assertSame(null, wm_cross_site_blocker('application/json', 'http://10.0.0.5:9999', '10.0.0.5:9999')));
+check('allows JSON with no Origin header', fn () => assertSame(null, wm_cross_site_blocker('application/json; charset=utf-8', null, 'localhost:9999')));
+check('refuses a simple form content type', function () {
+    assertContains('application/json', (string) wm_cross_site_blocker('text/plain', null, 'localhost:9999'));
+    assertContains('application/json', (string) wm_cross_site_blocker(null, null, 'localhost:9999'));
+});
+check('refuses another origin', fn () => assertContains('Cross-site', (string) wm_cross_site_blocker('application/json', 'http://evil.test', 'localhost:9999')));
+check('refuses the same host on another port', fn () => assertContains('Cross-site', (string) wm_cross_site_blocker('application/json', 'http://localhost:8010', 'localhost:9999')));
+
+group('wm_remove_needs_force');
+check('detects the local-changes refusal', fn () => assertSame(
+    true,
+    wm_remove_needs_force("fatal: '/x' contains modified or untracked files, use --force to delete it")
+));
+check('does not offer force for a locked worktree', fn () => assertSame(
+    false,
+    wm_remove_needs_force("fatal: cannot remove a locked working tree, lock reason: wip\nuse 'remove -f -f' to override or unlock first")
+));
+
+group('wm_format_kib');
+check('keeps small sizes in KB', fn () => assertSame('512 KB', wm_format_kib(512)));
+check('scales to MB', fn () => assertSame('1.5 MB', wm_format_kib(1536)));
+check('scales to GB', fn () => assertSame('2.0 GB', wm_format_kib(2 * 1024 * 1024)));
+
 // ---------------------------------------------------------------------------
 
 echo "\n";

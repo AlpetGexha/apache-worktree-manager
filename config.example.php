@@ -89,4 +89,11 @@ return [
      */
     // 'helper_path' => '/usr/local/bin/worktree-apply',
 
+    /*
+     * Host names the app may be opened under. IP addresses, localhost and this
+     * machine's own name always work; any other name is refused, which stops
+     * DNS rebinding. Add a DNS name you point at this machine.
+     */
+    // 'allowed_hosts' => ['worktrees.team.lan'],
+
 ];
