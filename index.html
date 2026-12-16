@@ -797,8 +797,11 @@ function renderUnlisted(w) {
 
   const actions = el('div', 'row-actions');
 
-  const serve = el('button', 'tiny', `Serve on ${view.next_port}`);
-  serve.title = 'Give this worktree the next free port';
+  const serve = el('button', 'tiny', view.next_port === null ? 'No free port' : `Serve on ${view.next_port}`);
+  serve.title = view.next_port === null
+    ? 'Every port in the range is taken. Delete a service to free one.'
+    : 'Give this worktree the next free port';
+  serve.disabled = view.next_port === null;
   serve.onclick = async () => {
     const port = view.next_port;
     const data = await withBusy(serve, () => api('/api/services', {
@@ -1011,6 +1014,13 @@ function render(v) {
     $('addBtn').disabled = true;
     $('newPort').disabled = true;
     $('addHint').textContent = 'Create a git worktree to add another preview.';
+  } else if (v.next_port === null) {
+    for (const w of v.available) {
+      select.append(new Option(`${w.name} — ${w.branch || 'detached'}`, JSON.stringify(w)));
+    }
+    $('addBtn').disabled = true;
+    $('newPort').disabled = true;
+    $('addHint').textContent = 'Every port in the range is taken. Delete a service, or widen port_start/port_end in config.php, to add another.';
   } else {
     $('addBtn').disabled = false;
     $('newPort').disabled = false;
@@ -1019,7 +1029,7 @@ function render(v) {
     }
     $('addHint').textContent = `${v.available.length} worktree${v.available.length > 1 ? 's have' : ' has'} no port yet.`;
   }
-  if (document.activeElement !== $('newPort')) $('newPort').value = v.next_port;
+  if (document.activeElement !== $('newPort')) $('newPort').value = v.next_port ?? '';
 
   const removeAllBtn = $('removeAllBtn');
   const removable = removableShown(v).length;

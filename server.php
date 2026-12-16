@@ -819,8 +819,11 @@ switch (true) {
             ], 500);
         }
 
-        @mkdir(dirname((string) $config['staged_conf']), 0755, true);
-        file_put_contents((string) $config['staged_conf'], wm_generate_config($state['services'], $config));
+        $stageError = wm_stage_config((string) $config['staged_conf'], wm_generate_config($state['services'], $config));
+
+        if ($stageError !== null) {
+            wm_json(['ok' => false, 'output' => $stageError], 500);
+        }
 
         [$exitCode, $output] = wm_run_apply($config);
 

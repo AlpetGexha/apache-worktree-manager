@@ -428,11 +428,15 @@ function wm_import_config(string $conf, array $config): array
 }
 
 /**
- * Lowest unused port in range, skipping ports taken by existing services.
+ * Lowest unused port in range, skipping ports taken by existing services, or
+ * null when every port is taken.
+ *
+ * A full range is a normal state, not an error: the page must still load so a
+ * service can be deleted or moved to free a port.
  *
  * @param  list<array{port: int, ...}>  $services
  */
-function wm_next_free_port(array $services, int $start, int $end): int
+function wm_next_free_port(array $services, int $start, int $end): ?int
 {
     $taken = array_column($services, 'port');
 
@@ -442,7 +446,29 @@ function wm_next_free_port(array $services, int $start, int $end): int
         }
     }
 
-    throw new RuntimeException(sprintf('No free port in range %d-%d.', $start, $end));
+    return null;
+}
+
+/**
+ * Write the config the helper will install, or say why it could not be written.
+ *
+ * The helper installs whatever file it finds, so a failed or short write must
+ * stop Apply: otherwise it installs the config staged by an earlier apply and
+ * reports success.
+ */
+function wm_stage_config(string $file, string $conf): ?string
+{
+    $dir = dirname($file);
+
+    if (! is_dir($dir)) {
+        @mkdir($dir, 0755, true);
+    }
+
+    if (@file_put_contents($file, $conf) !== strlen($conf)) {
+        return sprintf('Could not write %s, so nothing was applied. Check that %s is writable by this app.', $file, $dir);
+    }
+
+    return null;
 }
 
 /**

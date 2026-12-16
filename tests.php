@@ -265,8 +265,9 @@ check('returns the range start when nothing is taken', fn () => assertSame(8081,
 check('skips taken ports', fn () => assertSame(8083, wm_next_free_port([['port' => 8081], ['port' => 8082]], 8081, 8199)));
 check('fills a gap rather than appending', fn () => assertSame(8082, wm_next_free_port([['port' => 8081], ['port' => 8083]], 8081, 8199)));
 check('honours a custom range start', fn () => assertSame(9000, wm_next_free_port([], 9000, 9100)));
-check('throws when the range is exhausted', fn () => assertThrows(
-    fn () => wm_next_free_port([['port' => 8081]], 8081, 8081)
+check('returns null when the range is exhausted', fn () => assertSame(
+    null,
+    wm_next_free_port([['port' => 8081]], 8081, 8081)
 ));
 
 group('wm_rewrite_app_url');
@@ -751,6 +752,29 @@ check('does not offer force for a locked worktree', fn () => assertSame(
     false,
     wm_remove_needs_force("fatal: cannot remove a locked working tree, lock reason: wip\nuse 'remove -f -f' to override or unlock first")
 ));
+
+group('wm_stage_config');
+$stageDir = sys_get_temp_dir().'/wm-stage-'.getmypid();
+check('writes the config, creating its folder', function () use ($stageDir) {
+    assertSame(null, wm_stage_config($stageDir.'/generated/httpd-worktrees.conf', "Listen 8081\n"));
+    assertSame("Listen 8081\n", file_get_contents($stageDir.'/generated/httpd-worktrees.conf'));
+});
+check('reports a folder it cannot write, leaving the old file in place', function () use ($stageDir) {
+    if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+        return; // root can write anywhere
+    }
+    $file = $stageDir.'/generated/httpd-worktrees.conf';
+    chmod($file, 0444);
+    chmod(dirname($file), 0555);
+    $error = wm_stage_config($file, "Listen 8082\n");
+    chmod(dirname($file), 0755);
+    chmod($file, 0644);
+    assertContains('Could not write', (string) $error);
+    assertSame("Listen 8081\n", file_get_contents($file));
+});
+@unlink($stageDir.'/generated/httpd-worktrees.conf');
+@rmdir($stageDir.'/generated');
+@rmdir($stageDir);
 
 group('wm_format_kib');
 check('keeps small sizes in KB', fn () => assertSame('512 KB', wm_format_kib(512)));

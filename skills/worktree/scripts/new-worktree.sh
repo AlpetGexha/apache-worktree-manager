@@ -85,6 +85,7 @@ if [ "$npm" = 1 ]; then npm --prefix "$wt" install && npm --prefix "$wt" run bui
 
 # 4. register (also rewrites APP_URL) + apply
 [ -n "$port" ] || port=$(wm_curl -s -m10 "$MANAGER/api/state" | php -r 'echo json_decode(stream_get_contents(STDIN), true)["next_port"];')
+[ -n "$port" ] || { echo "REGISTER FAILED: every port in the manager's range is taken. Free one, or rerun with --port N." >&2; exit 1; }
 payload=$(php -r 'echo json_encode(["name" => $argv[1], "path" => $argv[2], "port" => (int) $argv[3]]);' "$name" "$wt" "$port")
 reg=$(wm_curl -s -m30 -w '\n%{http_code}' -X POST "$MANAGER/api/services" -H 'Content-Type: application/json' -d "$payload")
 code=${reg##*$'\n'}
