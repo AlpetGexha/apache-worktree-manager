@@ -205,6 +205,44 @@
     padding: .04rem .32rem; border-radius: 4px;
   }
   .badge.flag { color: var(--danger); border: 1px solid currentColor; }
+  .badge.soft { color: var(--ink-2); background: var(--sunk); border: 1px solid var(--line); text-transform: none; letter-spacing: 0; }
+  .badge.dirty { color: var(--pending); border: 1px solid currentColor; text-transform: none; letter-spacing: 0; }
+
+  /* Health of a running service, from an HTTP request to its port. */
+  .row.is-running .dot.h-error { background: var(--pending); }
+  .row.is-running .dot.h-down { background: var(--danger); }
+  .row.is-running .dot.h-pending { background: transparent; box-shadow: inset 0 0 0 1.5px var(--action); }
+
+  /* ---- Details drawer ------------------------------------------------- */
+  .drawer {
+    background: var(--sunk); border-bottom: 1px solid var(--line);
+    padding: .8rem .9rem .9rem 2.9rem; display: flex; flex-direction: column; gap: .7rem;
+  }
+  .drawer .facts { margin: 0; font-size: .82rem; color: var(--ink-2); }
+  .meta-form { display: grid; grid-template-columns: minmax(0, 10rem) minmax(0, 1fr); gap: .45rem; align-items: start; }
+  .meta-form textarea {
+    grid-column: 1 / -1; font: inherit; font-size: .85rem; padding: .42rem .6rem; border-radius: 7px;
+    border: 1px solid var(--line-2); background: var(--surface); color: var(--ink); resize: vertical; min-height: 2.6rem;
+  }
+  .meta-form textarea:focus { outline: 2px solid var(--action); outline-offset: -1px; border-color: transparent; }
+  .meta-form input[type=url] {
+    font: inherit; font-size: .87rem; padding: .42rem .6rem; border-radius: 7px;
+    border: 1px solid var(--line-2); background: var(--surface); color: var(--ink); min-width: 0;
+  }
+  .meta-form .meta-row { grid-column: 1 / -1; display: flex; gap: .8rem; align-items: center; flex-wrap: wrap; font-size: .84rem; color: var(--ink-2); }
+  .meta-form label { display: flex; gap: .4rem; align-items: center; cursor: pointer; }
+  .meta-form input[type=checkbox] { accent-color: var(--action); margin: 0; }
+  .meta-form a { color: var(--action); font-size: .82rem; }
+  .drawer-tools { display: flex; gap: .4rem; flex-wrap: wrap; align-items: center; }
+  .drawer-tools .label { font-size: .7rem; text-transform: uppercase; letter-spacing: .07em; color: var(--ink-3); font-weight: 600; margin-right: .2rem; }
+  .drawer-tools .gap { width: .8rem; }
+  .job-head, .log-head { margin: 0 0 .3rem; font-size: .8rem; color: var(--ink-2); display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
+  .job-head code, .log-head code { font-family: var(--mono); font-size: .75rem; color: var(--ink-3); overflow-wrap: anywhere; }
+  .drawer pre, #mkJob pre { margin: 0; max-height: 18rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .maker-run { display: flex; gap: .7rem; align-items: center; flex-wrap: wrap; margin-top: .8rem; }
+  .maker-run .hint { margin: 0; flex: 1 1 18rem; }
+  #mkJob { margin-top: .7rem; }
+  .insights-note { display: flex; gap: .5rem; align-items: center; margin: -.4rem 0 .8rem; }
 
   .row-actions { display: flex; gap: .35rem; align-items: center; }
   .switch {
@@ -417,8 +455,15 @@
         <button id="mkCopy" class="tiny">Copy</button>
       </div>
       <p class="hint" id="mkNote"></p>
+
+      <div class="maker-run">
+        <button id="mkRun" class="primary tiny" disabled>Create and serve</button>
+        <p class="hint" id="mkRunNote"></p>
+      </div>
+      <div id="mkJob" class="hidden" aria-live="polite"></div>
     </div>
   </details>
+  <datalist id="ownerList"></datalist>
 
   <div class="toolbar">
     <div class="search">
@@ -430,9 +475,11 @@
       <button type="button" data-value="active">Running <span class="n" id="countActive">0</span></button>
       <button type="button" data-value="deactive">Stopped <span class="n" id="countDeactive">0</span></button>
       <button type="button" data-value="unlisted" title="Worktrees git knows about that have no port here">Not served <span class="n" id="countUnlisted">0</span></button>
+      <button type="button" data-value="cleanup" title="Merged, clean and idle worktrees that are probably safe to remove">Cleanup <span class="n" id="countCleanup">0</span></button>
     </div>
     <button type="button" class="tiny ghost danger" id="removeAllBtn" hidden title="Remove every removable worktree in this list and delete its folder">Remove all</button>
   </div>
+  <p class="hint insights-note hidden" id="insightsNote"></p>
 
   <main class="table">
     <div class="row head" aria-hidden="true">
@@ -480,7 +527,7 @@ let busy = false;
 const removing = new Set();
 let searchQuery = '';
 const statusFilterKey = 'wm_status_filter';
-const statusFilterValues = ['all', 'active', 'deactive', 'unlisted'];
+const statusFilterValues = ['all', 'active', 'deactive', 'unlisted', 'cleanup'];
 let statusFilter = (() => {
   try {
     const saved = localStorage.getItem(statusFilterKey);
@@ -627,6 +674,16 @@ function renderBanners(v) {
     ));
   }
 
+  const down = downServices(v);
+  if (down.length > 0) {
+    host.append(banner(
+      'warn',
+      down.length === 1 ? `${down[0].name} is not answering` : `${down.length} running services are not answering`,
+      `Nothing answers on port ${down.map((s) => s.port).join(', ')}. Apache may be stopped or have failed to bind. `
+      + 'Restart Apache with the button below, then check the Apache log in the service\'s details.'
+    ));
+  }
+
   if (v.pending) {
     const stopped = v.services.filter((s) => !s.enabled).length;
     host.append(banner(
@@ -676,7 +733,7 @@ function swapFromName() {
 
 function renderService(s) {
   const row = el('div', `row ${s.enabled ? 'is-running' : 'is-stopped'}`);
-  row.append(el('span', 'dot'));
+  row.append(healthDot(s));
 
   const portInput = el('input', 'port-input');
   portInput.type = 'number';
@@ -688,6 +745,7 @@ function renderService(s) {
   nameLine.append(document.createTextNode(s.name));
   if (s.branch) nameLine.append(el('span', 'branch', s.branch));
   if (s.orphaned) nameLine.append(el('span', 'badge flag', 'No folder'));
+  addChips(nameLine, s);
   who.append(nameLine);
   who.append(el('span', 'path', s.path));
 
@@ -766,7 +824,7 @@ function renderService(s) {
     render(data.view);
   };
 
-  actions.append(save, swap, toggle, del);
+  actions.append(save, swap, toggle, del, detailsToggle(s));
   if (!s.enabled && !s.orphaned) {
     const remove = el('button', 'tiny ghost danger', 'Remove');
     remove.setAttribute('aria-label', `Remove the ${s.name} worktree and delete its files`);
@@ -792,6 +850,7 @@ function renderUnlisted(w) {
   const nameLine = el('span', 'name');
   nameLine.append(document.createTextNode(w.name));
   nameLine.append(el('span', 'branch', w.branch || 'detached'));
+  addChips(nameLine, w);
   who.append(nameLine);
   who.append(el('span', 'path', w.path));
 
@@ -822,7 +881,7 @@ function renderUnlisted(w) {
   markRemoving(remove, w.path, w.removing);
   if (removing.has(w.path) || w.removing) serve.disabled = true;
 
-  actions.append(remove, serve);
+  actions.append(remove, serve, detailsToggle(w));
   row.append(who, el('span', 'url-cell muted', 'not served'), actions);
   return row;
 }
@@ -854,9 +913,15 @@ async function removeAll() {
 function removableShown(v) {
   if (!v) return [];
   const q = searchQuery.toLowerCase();
-  const items = statusFilter === 'unlisted'
-    ? v.available.filter((w) => !q || `${w.name} ${w.branch || ''} ${w.path}`.toLowerCase().includes(q))
-    : v.services.filter(serviceMatchesFilter).filter((s) => !s.enabled && !s.orphaned);
+  const matches = (w) => !q || `${w.name} ${w.branch || ''} ${w.path}`.toLowerCase().includes(q);
+  const items = statusFilter === 'cleanup'
+    ? [
+      ...v.services.filter((s) => isCandidate(s.path) && matches(s) && !s.enabled && !s.orphaned),
+      ...v.available.filter((w) => isCandidate(w.path) && matches(w)),
+    ]
+    : statusFilter === 'unlisted'
+      ? v.available.filter(matches)
+      : v.services.filter(serviceMatchesFilter).filter((s) => !s.enabled && !s.orphaned);
   return items.filter((item) => !removing.has(item.path) && !item.removing && !removalBlockedReason(item)).map(({ name, path }) => ({ name, path }));
 }
 
@@ -910,8 +975,10 @@ function settleRemoval(item, result) {
 
 // Why Remove is unavailable for a worktree, or null when it is available.
 function removalBlockedReason(item) {
-  if (!view.can_remove) return 'Removing worktrees works only on the manager\'s own machine unless auth_token is set.';
+  if (!view.can_manage) return 'Removing worktrees works only on the manager\'s own machine unless auth_token is set.';
   if (item.served) return 'Apache still serves this worktree. Apply changes, or delete its hand-made vhost, then remove it.';
+  if (item.meta?.locked) return `Locked${item.meta.owner ? ` by ${item.meta.owner}` : ''}. Unlock it in its details first.`;
+  if (jobRunningFor(item.path)) return 'A job is running in this worktree.';
   return null;
 }
 
@@ -948,7 +1015,7 @@ function renderUnlistedRows(host, v) {
   const unlisted = v.available.filter((w) => !q || `${w.name} ${w.branch || ''} ${w.path}`.toLowerCase().includes(q));
 
   if (unlisted.length > 0) {
-    unlisted.forEach((w) => host.append(renderUnlisted(w)));
+    unlisted.forEach((w) => appendRow(host, renderUnlisted(w), w));
     return;
   }
 
@@ -964,7 +1031,7 @@ function renderServiceRows(host, v) {
   const services = v.services.filter(serviceMatchesFilter);
 
   if (services.length > 0) {
-    services.forEach((s) => host.append(renderService(s)));
+    services.forEach((s) => appendRow(host, renderService(s), s));
     return;
   }
 
@@ -993,6 +1060,9 @@ function render(v) {
   $('countActive').textContent = String(runningCount);
   $('countDeactive').textContent = String(v.services.length - runningCount);
   $('countUnlisted').textContent = String(v.available.length);
+  $('countCleanup').textContent = String([...v.services, ...v.available].filter((x) => isCandidate(x.path)).length);
+  renderInsightsNote();
+  $('ownerList').replaceChildren(...(v.owners || []).map((o) => new Option(o)));
 
   renderRail(v);
   renderBanners(v);
@@ -1001,7 +1071,9 @@ function render(v) {
   const host = $('services');
   host.innerHTML = '';
 
-  if (statusFilter === 'unlisted') {
+  if (statusFilter === 'cleanup') {
+    renderCleanupRows(host, v);
+  } else if (statusFilter === 'unlisted') {
     renderUnlistedRows(host, v);
   } else {
     renderServiceRows(host, v);
@@ -1036,12 +1108,16 @@ function render(v) {
   removeAllBtn.hidden = removable === 0;
   removeAllBtn.textContent = `Remove all (${removable})`;
 
+  // With nothing pending, Apply still restarts Apache when running services stop answering.
+  const down = downServices(v).length;
   const apply = $('applyBtn');
-  apply.disabled = !v.pending;
-  apply.textContent = v.pending ? 'Apply changes' : 'Nothing to apply';
+  apply.disabled = !v.pending && down === 0;
+  apply.textContent = v.pending ? 'Apply changes' : down > 0 ? 'Restart Apache' : 'Nothing to apply';
   $('pendingNote').textContent = v.pending
     ? 'Apache restarts when you apply.'
-    : 'Apache matches your configuration.';
+    : down > 0 ? 'Some services are not answering.' : 'Apache matches your configuration.';
+
+  updateCreateRun();
 }
 
 /* ---- Actions ----------------------------------------------------------- */
@@ -1104,6 +1180,7 @@ $('applyBtn').onclick = async () => {
   );
   if (data.view) render(data.view);
   else refresh();
+  setTimeout(refreshHealth, 1500);
 };
 
 /* ---- Worktree command builder ------------------------------------------ */
@@ -1135,6 +1212,7 @@ async function buildCommand() {
     code.textContent = 'Enter a branch name.';
     setBranchState(null, '');
     note.textContent = '';
+    updateCreateRun();
     return;
   }
 
@@ -1164,6 +1242,7 @@ async function buildCommand() {
     code.textContent = '—';
     setBranchState(null, (data.errors || ['That will not work.'])[0]);
     note.textContent = '';
+    updateCreateRun();
     return;
   }
 
@@ -1180,6 +1259,7 @@ async function buildCommand() {
   note.textContent = $('mkEnv').checked
     ? 'Copying .env keeps the parent database. Adding a port here rewrites APP_URL for you.'
     : 'Remember the worktree needs its own .env before Laravel will boot.';
+  updateCreateRun();
 }
 
 function queueBuild() {
@@ -1214,15 +1294,464 @@ function renderBranches(v) {
     : 'feature/checkout-redesign';
 }
 
+/* ---- Insights, health and jobs ------------------------------------------ */
+let insights = null;
+let health = {};
+let jobs = [];
+let insightsTimer = null;
+let jobPoll = null;
+let createJobId = null;
+// Open details drawers, unsaved notes, open logs and job output, all by path or
+// job id, so they survive the rebuild every refresh does.
+const expanded = new Set();
+const drafts = new Map();
+const logViews = new Map();
+const jobOutput = new Map();
+
+// Side data fails quietly: the state poll already reports an unreachable manager.
+async function quiet(path) {
+  try {
+    const res = await fetch(path, { headers: token ? { 'X-WM-Token': token } : {} });
+    return res.ok ? await res.json() : null;
+  } catch {
+    return null;
+  }
+}
+
+const insightFor = (path) => insights?.worktrees?.[path] ?? null;
+const isCandidate = (path) => insightFor(path)?.candidate === true;
+const latestJobFor = (path) => jobs.find((job) => job.path === path) ?? null;
+const jobRunningFor = (path) => jobs.some((job) => job.path === path && job.running);
+const downServices = (v) => v.services.filter((s) => s.enabled && health[s.id]?.state === 'down');
+
+function ago(timestamp) {
+  if (!timestamp) return 'unknown';
+  const seconds = Math.max(0, Date.now() / 1000 - timestamp);
+  if (seconds < 60) return 'just now';
+  if (seconds < 3600) return `${Math.max(1, Math.round(seconds / 60))} min ago`;
+  if (seconds < 86400) return `${Math.round(seconds / 3600)} h ago`;
+  const days = Math.round(seconds / 86400);
+  return `${days} day${days === 1 ? '' : 's'} ago`;
+}
+
+function formatKib(kib) {
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let size = kib;
+  let unit = 0;
+  while (size >= 1024 && unit < units.length - 1) { size /= 1024; unit++; }
+  return unit === 0 ? `${size} KB` : `${size.toFixed(1)} ${units[unit]}`;
+}
+
+async function refreshInsights(force = false) {
+  const data = await quiet(`/api/insights${force ? '?refresh=1' : ''}`);
+  if (!data) return;
+  insights = data;
+  // While the background check runs, look again soon rather than at the next poll.
+  if (data.refreshing && !insightsTimer) {
+    insightsTimer = setTimeout(() => { insightsTimer = null; refreshInsights(); }, 5000);
+  }
+  rerender();
+}
+
+async function refreshHealth() {
+  const data = await quiet('/api/health');
+  if (!data) return;
+  health = data.health;
+  if (view) renderBanners(view);
+  rerender();
+}
+
+async function refreshJobs() {
+  if (!view?.can_manage) return;
+  const data = await quiet('/api/jobs');
+  if (!data) return;
+  jobs = data.jobs;
+  if (!createJobId) createJobId = jobs.find((job) => job.kind === 'create' && job.running)?.id ?? null;
+  watchJobs();
+  rerender();
+}
+
+function healthText(h, port) {
+  switch (h.state) {
+    case 'ok': return `Answering on ${port} (HTTP ${h.code}, ${h.ms} ms)`;
+    case 'error': return h.detail ? `${h.detail} Check its Laravel log.` : `The app on ${port} returns HTTP ${h.code}. Check its Laravel log.`;
+    case 'down': return `Nothing answers on port ${port}. Is Apache running?`;
+    case 'pending': return 'Not live until you apply.';
+    default: return 'Stopped';
+  }
+}
+
+function healthDot(s) {
+  const dot = el('span', 'dot');
+  const h = health[s.id];
+  if (s.enabled && h) {
+    dot.classList.add(`h-${h.state}`);
+    dot.setAttribute('role', 'img');
+    dot.setAttribute('aria-label', healthText(h, s.port));
+    dot.title = healthText(h, s.port);
+  }
+  return dot;
+}
+
+function addChips(line, item) {
+  const info = insightFor(item.path);
+  if (info?.merged || info?.gone) line.append(el('span', 'badge soft', info.merged ? 'merged' : 'remote gone'));
+  if (info?.dirty > 0) line.append(el('span', 'badge dirty', `${info.dirty} uncommitted`));
+  if (item.meta?.owner) line.append(el('span', 'badge soft', item.meta.owner));
+  if (item.meta?.locked) line.append(el('span', 'badge soft', 'locked'));
+  if (jobRunningFor(item.path)) line.append(el('span', 'badge soft', 'job running'));
+}
+
+function detailsToggle(item) {
+  const open = expanded.has(item.path);
+  const button = el('button', 'tiny ghost', open ? '▾' : '▸');
+  button.setAttribute('aria-expanded', String(open));
+  button.setAttribute('aria-label', `Details for ${item.name}`);
+  button.title = 'Details: status, notes, maintenance and logs';
+  button.onclick = () => {
+    if (open) expanded.delete(item.path); else expanded.add(item.path);
+    render(view);
+  };
+  return button;
+}
+
+function appendRow(host, row, item) {
+  host.append(row);
+  if (expanded.has(item.path)) host.append(renderDrawer(item));
+}
+
+/* ---- Details drawer ----------------------------------------------------- */
+function renderDrawer(item) {
+  const drawer = el('div', 'drawer');
+  drawer.append(renderFacts(item), renderMetaForm(item), renderTools(item));
+
+  const job = latestJobFor(item.path);
+  if (job) drawer.append(jobPanel(job));
+
+  const log = logViews.get(item.path);
+  if (log) drawer.append(logPanel(item, log));
+  return drawer;
+}
+
+function renderFacts(item) {
+  const info = insightFor(item.path);
+  if (!info) return el('p', 'facts', insights?.refreshing ? 'Checking branch status…' : 'No branch status yet.');
+
+  const base = insights.base;
+  return el('p', 'facts', [
+    `Last commit ${ago(info.last_commit)}`,
+    info.dirty === null ? 'status unknown' : info.dirty === 0 ? 'nothing uncommitted' : `${info.dirty} uncommitted change${info.dirty === 1 ? '' : 's'}`,
+    info.size_kib === null ? null : formatKib(info.size_kib),
+    info.merged ? `merged into ${base}` : info.gone ? 'remote branch deleted' : `not merged into ${base}`,
+  ].filter(Boolean).join(' · '));
+}
+
+function renderMetaForm(item) {
+  const saved = item.meta ?? { owner: '', note: '', link: '', locked: false };
+  const draft = drafts.get(item.path) ?? saved;
+  const form = el('div', 'meta-form');
+
+  const owner = el('input');
+  owner.type = 'text';
+  owner.value = draft.owner;
+  owner.placeholder = 'Owner';
+  owner.setAttribute('list', 'ownerList');
+  owner.setAttribute('aria-label', `Owner of ${item.name}`);
+
+  const link = el('input');
+  link.type = 'url';
+  link.value = draft.link;
+  link.placeholder = 'Ticket or pull request link';
+  link.setAttribute('aria-label', `Link for ${item.name}`);
+
+  const note = el('textarea');
+  note.rows = 2;
+  note.value = draft.note;
+  note.placeholder = 'Note: what this worktree is for, who is testing it';
+  note.setAttribute('aria-label', `Note for ${item.name}`);
+
+  const lock = el('input');
+  lock.type = 'checkbox';
+  lock.checked = draft.locked;
+  const lockLabel = el('label');
+  lockLabel.append(lock, document.createTextNode(' Lock: keep it from being removed'));
+
+  const save = el('button', 'tiny', 'Save notes');
+  const unsaved = el('span', null, drafts.has(item.path) ? 'Unsaved changes' : '');
+  const remember = () => {
+    drafts.set(item.path, { owner: owner.value, link: link.value, note: note.value, locked: lock.checked });
+    unsaved.textContent = 'Unsaved changes';
+  };
+  [owner, link, note].forEach((field) => { field.oninput = remember; });
+  lock.onchange = remember;
+
+  save.onclick = async () => {
+    const data = await withBusy(save, () => api('/api/meta', {
+      method: 'POST',
+      body: JSON.stringify({ path: item.path, owner: owner.value, link: link.value, note: note.value, locked: lock.checked }),
+    }));
+    if (!data) return;
+    drafts.delete(item.path);
+    document.activeElement?.blur();
+    toast(`Notes for ${item.name} saved.`, 'ok');
+    render(data.view);
+  };
+
+  const footer = el('div', 'meta-row');
+  footer.append(lockLabel, save, unsaved);
+  if (/^https?:\/\//i.test(saved.link)) {
+    const open = el('a', null, 'Open link');
+    open.href = saved.link;
+    open.target = '_blank';
+    open.rel = 'noopener noreferrer';
+    footer.append(open);
+  }
+
+  form.append(owner, link, note, footer);
+  return form;
+}
+
+function renderTools(item) {
+  const tools = el('div', 'drawer-tools');
+  const blocked = !view.can_manage
+    ? 'Jobs and logs work only on the manager\'s own machine unless auth_token is set.'
+    : null;
+  const busyHere = jobRunningFor(item.path) || item.removing || removing.has(item.path);
+
+  if ((item.actions || []).length > 0) {
+    tools.append(el('span', 'label', 'Run'));
+    for (const action of item.actions) {
+      const button = el('button', 'tiny', view.action_labels?.[action] ?? action);
+      button.disabled = Boolean(blocked) || busyHere;
+      button.title = blocked || (busyHere ? 'Wait for the running job to finish.' : `Runs in ${item.path}`);
+      button.onclick = () => startJob({ path: item.path, action }, button);
+      tools.append(button);
+    }
+    tools.append(el('span', 'gap'));
+  }
+
+  tools.append(el('span', 'label', 'Logs'));
+  const sources = item.port !== undefined ? [['apache', 'Apache errors'], ['laravel', 'Laravel log']] : [['laravel', 'Laravel log']];
+  for (const [source, label] of sources) {
+    const button = el('button', 'tiny', label);
+    button.disabled = Boolean(blocked);
+    if (blocked) button.title = blocked;
+    button.onclick = () => openLog(item, source, button);
+    tools.append(button);
+  }
+  return tools;
+}
+
+async function openLog(item, source, button) {
+  const params = new URLSearchParams({ path: item.path, source, lines: '200' });
+  const data = await withBusy(button, () => api(`/api/logs?${params}`));
+  if (!data) return;
+  logViews.set(item.path, { source, ...data });
+  render(view);
+}
+
+function logPanel(item, log) {
+  const wrap = el('div');
+  const head = el('p', 'log-head');
+  head.append(el('strong', null, log.source === 'apache' ? 'Apache errors' : 'Laravel log'));
+  if (log.file) head.append(el('code', null, log.file));
+  const reload = el('button', 'tiny ghost', 'Reload');
+  reload.onclick = () => openLog(item, log.source, reload);
+  const close = el('button', 'tiny ghost', 'Close');
+  close.onclick = () => { logViews.delete(item.path); render(view); };
+  head.append(reload, close);
+
+  const pre = el('pre', null, log.message || log.text);
+  wrap.append(head, pre);
+  // Newest lines are at the bottom.
+  requestAnimationFrame(() => { pre.scrollTop = pre.scrollHeight; });
+  return wrap;
+}
+
+/* ---- Jobs ---------------------------------------------------------------- */
+function jobStatus(job) {
+  if (job.running) return `${job.label}: running…`;
+  return job.exit_code === 0
+    ? `${job.label}: finished ${ago(job.finished_at)}`
+    : `${job.label}: failed (exit ${job.exit_code ?? '?'})`;
+}
+
+function jobPanel(job) {
+  const wrap = el('div');
+  const head = el('p', 'job-head', jobStatus(job));
+  head.dataset.jobHead = job.id;
+  const pre = el('pre', null, jobOutput.get(job.id)?.text || (job.running ? 'Starting…' : ''));
+  pre.dataset.job = job.id;
+  wrap.append(head, pre);
+  if (!jobOutput.has(job.id)) loadJobOutput(job.id);
+  requestAnimationFrame(() => { pre.scrollTop = pre.scrollHeight; });
+  return wrap;
+}
+
+// Update a job's output in place, so a streaming job does not rebuild the page.
+function showJob(job) {
+  const text = jobOutput.get(job.id)?.text ?? '';
+  document.querySelectorAll(`pre[data-job="${job.id}"]`).forEach((pre) => {
+    const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 8;
+    pre.textContent = text || (job.running ? 'Starting…' : '');
+    if (atBottom) pre.scrollTop = pre.scrollHeight;
+  });
+  document.querySelectorAll(`[data-job-head="${job.id}"]`).forEach((head) => { head.textContent = jobStatus(job); });
+}
+
+async function loadJobOutput(id) {
+  const out = jobOutput.get(id) ?? { text: '', offset: 0 };
+  jobOutput.set(id, out);
+  const data = await quiet(`/api/jobs/${id}?offset=${out.offset}`);
+  if (!data) return null;
+  out.text += data.output;
+  out.offset = data.offset;
+  const job = jobs.find((j) => j.id === id);
+  if (job) {
+    const finished = job.running && !data.job.running;
+    Object.assign(job, data.job);
+    showJob(job);
+    if (finished) jobFinished(job);
+  }
+  return data;
+}
+
+function jobFinished(job) {
+  toast(
+    job.exit_code === 0 ? `${job.label} finished.` : `${job.label} failed (exit ${job.exit_code}). See its output.`,
+    job.exit_code === 0 ? 'ok' : 'err'
+  );
+  refresh();
+  refreshInsights();
+  if (job.kind === 'create') setTimeout(refreshHealth, 1500);
+}
+
+function watchJobs() {
+  if (jobPoll || !jobs.some((job) => job.running)) return;
+  jobPoll = setInterval(async () => {
+    const running = jobs.filter((job) => job.running);
+    if (running.length === 0) {
+      clearInterval(jobPoll);
+      jobPoll = null;
+      return;
+    }
+    await Promise.all(running.map((job) => loadJobOutput(job.id)));
+  }, 1500);
+}
+
+async function startJob(body, button) {
+  const data = await withBusy(button, () => api('/api/jobs', { method: 'POST', body: JSON.stringify(body) }));
+  if (!data) return null;
+  jobs.unshift(data.job);
+  jobOutput.set(data.job.id, { text: '', offset: 0 });
+  watchJobs();
+  render(view);
+  return data.job;
+}
+
+/* ---- Cleanup ------------------------------------------------------------- */
+function renderCleanupRows(host, v) {
+  const q = searchQuery.toLowerCase();
+  const matches = (x) => !q || `${x.name} ${x.branch || ''} ${x.path}`.toLowerCase().includes(q);
+  const services = v.services.filter((s) => isCandidate(s.path) && matches(s));
+  const unlisted = v.available.filter((w) => isCandidate(w.path) && matches(w));
+
+  if (services.length + unlisted.length > 0) {
+    services.forEach((s) => appendRow(host, renderService(s), s));
+    unlisted.forEach((w) => appendRow(host, renderUnlisted(w), w));
+    return;
+  }
+
+  const empty = el('div', 'empty');
+  empty.append(el('strong', null, insights ? 'Nothing to clean up' : 'Checking branch status…'));
+  empty.append(el('span', null, insights
+    ? `Worktrees merged into ${insights.base}, or whose remote branch is gone, with nothing uncommitted and no commit for ${insights.idle_days} days, show up here.`
+    : 'This looks at every worktree, which can take a few minutes the first time.'));
+  host.append(empty);
+}
+
+function renderInsightsNote() {
+  const note = $('insightsNote');
+  note.classList.toggle('hidden', statusFilter !== 'cleanup');
+  note.replaceChildren();
+  if (!insights) return;
+
+  note.append(document.createTextNode(insights.refreshing
+    ? 'Checking branches, changes and sizes in the background…'
+    : `Branches, changes and sizes checked ${ago(insights.generated_at)}. Running services must be stopped before they can be removed.`));
+  if (!insights.refreshing) {
+    const again = el('button', 'tiny ghost', 'Check again');
+    again.onclick = () => refreshInsights(true);
+    note.append(again);
+  }
+}
+
+/* ---- Create and serve ----------------------------------------------------- */
+function updateCreateRun() {
+  if (!view) return;
+  const button = $('mkRun');
+  const createJob = jobs.find((job) => job.id === createJobId) ?? null;
+  const reason = !view.create?.available ? 'skills/worktree/scripts/new-worktree.sh is missing or not executable.'
+    : !view.can_manage ? 'Creating works only on the manager\'s own machine unless auth_token is set.'
+      : view.next_port === null ? 'Every port in the range is taken.'
+        : createJob?.running ? 'A worktree is being created.'
+          : !currentCommand ? 'Enter a branch that can be checked out.'
+            : null;
+
+  button.disabled = reason !== null;
+  button.title = reason ?? '';
+  $('mkRunNote').textContent = `Runs the /worktree script here: a worktree from ${view.create?.base ?? 'origin/HEAD'} `
+    + '(an existing branch is checked out instead), writable dirs, the files in WT_COPY, composer install'
+    + `${$('mkNpm').checked ? ', npm build' : ''}, then the next free port and Apply. Of the boxes above, only npm applies.`;
+
+  const host = $('mkJob');
+  host.classList.toggle('hidden', !createJob);
+  if (createJob && host.dataset.job !== createJob.id) {
+    host.dataset.job = createJob.id;
+    host.replaceChildren(jobPanel(createJob));
+  }
+}
+
+$('mkRun').onclick = async () => {
+  const job = await startJob({
+    kind: 'create',
+    branch: $('mkBranch').value.trim(),
+    dir: $('mkDir').value.trim(),
+    npm: $('mkNpm').checked,
+  }, $('mkRun'));
+  if (!job) return;
+  createJobId = job.id;
+  updateCreateRun();
+};
+
 /* ---- Polling ----------------------------------------------------------- */
+// A refresh rebuilds every row, so it waits while someone is typing in one.
+function isEditing() {
+  const active = document.activeElement;
+  return Boolean(active && active.closest('#services') && ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName));
+}
+
+function rerender() {
+  if (view && !isEditing()) render(view);
+}
+
 async function refresh() {
-  if (busy) return;
+  if (busy || isEditing()) return;
   const data = await api('/api/state');
   if (data) render(data);
 }
 
-refresh();
-setInterval(refresh, 15000);
+refresh().then(() => {
+  refreshInsights();
+  refreshHealth();
+  refreshJobs();
+});
+setInterval(() => {
+  refresh();
+  refreshInsights();
+  refreshJobs();
+}, 15000);
+setInterval(refreshHealth, 60000);
 </script>
 </body>
 </html>

@@ -21,9 +21,15 @@ This tool keeps those three things in sync and gives you a button.
 - Tests the Apache config before restarting, and **rolls back automatically** if
   the config is bad, so a mistake cannot leave you without a web server
 - Keeps timestamped backups of every config it replaces
+- Shows whether each running service answers, and offers to restart Apache when one does not
+- Flags worktrees that look finished: merged, nothing uncommitted, idle
+- Runs maintenance in a worktree (clear caches, composer, asset build) and shows the output
+- Shows each worktree's Apache error log and Laravel log
+- Keeps an owner, a note, a link and a lock per worktree
 
-It does **not** create git worktrees. You make those with `git worktree add`;
-this manages how they are served, and can remove one when you are done with it.
+It can create a worktree for you by running the `/worktree` script, or build the
+`git worktree add` command for you to run yourself. It can also remove one when
+you are done with it.
 
 ## Requirements
 
@@ -99,7 +105,45 @@ Start it, open `http://localhost:9999`, and you get one row per worktree.
 - **Not served** filter — every worktree git knows about that has no port here,
   with **Serve** to give it the next free port, or **Remove**.
 - **Preview config** — see exactly what will be written before you commit to it.
-- **Apply** — writes the config and restarts Apache.
+- **Apply** — writes the config and restarts Apache. When nothing is pending but a
+  running service stops answering, the same button reads **Restart Apache**.
+
+### Health
+
+The dot beside each running service is the result of a request for `health_path`
+(default `/up`, Laravel's health route) on its port, repeated every minute: green
+when the app answers, amber when it returns a server error or does not answer
+within ten seconds, red when nothing listens on the port at all, and outlined
+while the port is waiting for Apply. A red dot also raises a banner. Results are
+shared between open tabs, so several tabs do not multiply the requests.
+
+### Details
+
+**▸** on a row opens its details:
+
+- **Status** — last commit, uncommitted changes, size on disk, and whether the
+  branch is merged into the base branch.
+- **Owner, link, note and lock** — for the people sharing the machine. A locked
+  worktree cannot be removed, alone or through **Remove all**.
+- **Run** — clear caches (`artisan optimize:clear`), `composer dump-autoload`,
+  `composer install`, or `npm install && npm run build`. Only the actions whose
+  file the worktree has are offered. The job runs in the background, its output
+  streams into the panel, and the worktree cannot be removed until it ends.
+- **Logs** — the last 200 lines of the vhost's Apache error log, or of the newest
+  `storage/logs/laravel*.log`.
+
+### Cleanup
+
+The **Cleanup** filter lists worktrees that look finished: the branch is merged
+into `base_branch` (or its remote branch was deleted, which catches squash
+merges), nothing is uncommitted, there has been no commit for
+`cleanup_idle_days`, and nobody locked it. **Remove all** then removes the ones
+that are not running. Removing keeps the branch, so nothing committed is lost.
+
+Status and size mean visiting every file of every worktree, which takes a few
+minutes on a large repository, so a background process collects them into
+`var/insights.json` and refreshes it every ten minutes. **Check again** refreshes
+it now.
 
 ### Creating a worktree
 
@@ -146,7 +190,14 @@ you want the worktree isolated. `APP_URL` you can leave alone: assigning a port
 here rewrites it.
 
 Run the command, and the new worktree appears in the list above ready for a
-port. Set `worktree_dir` in `config.php` to put worktrees somewhere other than
+port.
+
+Or press **Create and serve** to have the manager do it: it runs
+`skills/worktree/scripts/new-worktree.sh` (see below) in the background and
+streams its output. That script makes the worktree from `WT_BASE`, creates the
+writable dirs, copies the files in `WT_COPY`, runs `composer install`, gives the
+worktree the next free port and presses Apply. Of the boxes above, only npm
+applies to it. Set `worktree_dir` in `config.php` to put worktrees somewhere other than
 `.worktrees/`.
 
 Nothing reaches Apache until you press **Apply**. Until then edits are saved
@@ -211,6 +262,12 @@ built-in defaults  ->  auto-detection  ->  config.php  ->  environment
 | `port` | `9999` | Port the app listens on |
 | `auth_token` | none | Shared secret; see Security |
 | `allowed_hosts` | none | Host names the app may be opened under, besides IPs, `localhost` and the machine's name |
+| `base_branch` | main checkout's branch | Branch a worktree must be merged into to count for cleanup |
+| `cleanup_idle_days` | `30` | Days without a commit before a merged, clean worktree is offered for cleanup |
+| `log_dir` | `ServerRoot/logs` | Where Apache writes the worktree vhost logs |
+| `job_timeout` | `1800` | Seconds a maintenance or create job may run before it is killed |
+| `health_path` | `/up` | Path requested to check a running service answers |
+| `extra_path` | none | Folders added to `PATH` for jobs. The newest nvm node is added when `npm` is missing |
 
 Run `php bin/doctor.php` any time to see the resolved values, which source they
 came from, and whether anything is broken.
@@ -228,9 +285,11 @@ which means anyone who can reach your machine on port 9999 can change your
 Apache config and restart it. That is fine on a laptop behind a firewall and a
 bad idea on a shared network.
 
-Removing a worktree deletes its files, uncommitted changes included, so without
-an `auth_token` it works only from the manager's own machine. Set a token to
-allow it from others.
+Removing a worktree deletes its files, uncommitted changes included; jobs run
+commands as the manager's account; logs can hold secrets. So without an
+`auth_token` all three work only from the manager's own machine. Set a token to
+allow them from others. Jobs run a fixed list of commands: a request names an
+action, never a command line.
 
 The app answers only to IP addresses, `localhost` and the machine's own name,
 which stops a web page from reaching it through DNS rebinding. To open it under
@@ -302,12 +361,15 @@ directives on a reload.
 | `bin/worktree-apply.template` | The privileged helper, before path substitution |
 | `bin/doctor.php` | Prints resolved config and checks the environment |
 | `bin/dump-config.php` | Config as shell variables, for the install scripts |
+| `bin/insights.php` | Background refresh of the cleanup status cache |
+| `bin/job.php` | Runs one maintenance or create job in the background |
 | `install.sh` / `uninstall.sh` | Privileged setup and teardown |
 | `install-service.sh` | Installs the systemd unit from `bin/worktree-manager.service.template` |
 | `skills/worktree/` | The `/worktree` Claude Code skill and its script |
 | `start.sh` | Launcher |
 | `tests.php` | Assertions over `lib.php` |
-| `services.json` | Local state. Gitignored, rebuilt on first run |
+| `services.json` | Local state, owners and notes included. Gitignored, rebuilt on first run |
+| `var/` | Status cache and job output. Gitignored |
 
 ## Tests
 

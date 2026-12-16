@@ -20,7 +20,7 @@ const STATE_FILE = __DIR__.'/services.json';
 const REMOVAL_MARKER_TTL = 900;
 
 /**
- * @return array{host_ip: string, services: list<array<string, mixed>>, removing: array<string, int>}
+ * @return array{host_ip: string, services: list<array<string, mixed>>, removing: array<string, int>, meta: array<string, array<string, mixed>>}
  */
 function wm_load_state(array $config): array
 {
@@ -40,6 +40,7 @@ function wm_load_state(array $config): array
                 (array) ($decoded['removing'] ?? []),
                 static fn (mixed $since): bool => (int) $since > time() - REMOVAL_MARKER_TTL
             ),
+            'meta' => (array) ($decoded['meta'] ?? []),
         ];
     }
 
@@ -48,7 +49,7 @@ function wm_load_state(array $config): array
         ? wm_import_config((string) file_get_contents($config['managed_conf']), $config)
         : [];
 
-    $state = ['host_ip' => wm_detect_host_ip(), 'services' => $existing, 'removing' => []];
+    $state = ['host_ip' => wm_detect_host_ip(), 'services' => $existing, 'removing' => [], 'meta' => []];
     wm_save_state($state);
 
     return $state;
@@ -62,6 +63,10 @@ function wm_save_state(array $state): void
 {
     if (($state['removing'] ?? []) === []) {
         unset($state['removing']);
+    }
+
+    if (($state['meta'] ?? []) === []) {
+        unset($state['meta']);
     }
 
     $temp = STATE_FILE.'.'.getmypid().'.tmp';
@@ -144,7 +149,8 @@ function wm_json(array $payload, int $status = 200): never
     http_response_code($status);
     header('Content-Type: application/json');
     header('X-Content-Type-Options: nosniff');
-    echo json_encode($payload, JSON_UNESCAPED_SLASHES);
+    // Logs and job output can hold bytes that are not UTF-8.
+    echo json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
     exit;
 }
 
@@ -288,10 +294,11 @@ function wm_build_view(array $state, array $config): array
         $service['enabled'] = $service['enabled'] ?? true;
         $service['branch'] = $gitWorktrees[$path] ?? null;
         $service['url'] = sprintf('http://%s:%d', $state['host_ip'], $service['port']);
-        $service['live'] = wm_port_in_use($service['port']);
         $service['orphaned'] = ! is_dir($path);
         $service['served'] = wm_path_served($path, $servedPaths);
         $service['removing'] = wm_path_in($path, $removing);
+        $service['meta'] = $state['meta'][$path] ?? null;
+        $service['actions'] = $service['orphaned'] ? [] : wm_available_actions($path);
 
         $view[] = $service;
     }
@@ -305,9 +312,17 @@ function wm_build_view(array $state, array $config): array
                 'name' => basename($path),
                 'removing' => wm_path_in($path, $removing),
                 'served' => wm_path_served($path, $servedPaths),
+                'meta' => $state['meta'][$path] ?? null,
+                'actions' => wm_available_actions($path),
             ];
         }
     }
+
+    $owners = array_values(array_unique(array_filter(array_map(
+        static fn (array $meta): string => (string) ($meta['owner'] ?? ''),
+        $state['meta'] ?? []
+    ))));
+    sort($owners);
 
     return [
         'host_ip' => $state['host_ip'],
@@ -323,7 +338,13 @@ function wm_build_view(array $state, array $config): array
         'problems' => wm_config_problems($config),
         'stale' => wm_stale_worktrees($config),
         'rail' => wm_build_rail($view, $config),
-        'can_remove' => wm_removal_allowed($config['auth_token'], (string) ($_SERVER['REMOTE_ADDR'] ?? ''), wm_own_addresses()),
+        'can_manage' => wm_can_manage($config),
+        'action_labels' => array_map(static fn (array $action): string => $action['label'], wm_maintenance_actions()),
+        'owners' => $owners,
+        'create' => [
+            'available' => is_executable(wm_create_script()),
+            'base' => wm_read_env_value(__DIR__.'/skills/worktree/local.env', 'WT_BASE') ?? 'origin/HEAD',
+        ],
     ];
 }
 
@@ -458,6 +479,315 @@ function wm_run_apply(array $config): array
     }
 
     return [$exitCode, $text];
+}
+
+/**
+ * True when this request may remove worktrees, run jobs and read logs.
+ *
+ * All three reach beyond the config: they delete files, run commands as this
+ * account, or show logs that can hold secrets. Without an auth_token they are
+ * allowed only from this machine.
+ */
+function wm_can_manage(array $config): bool
+{
+    static $allowed = null;
+
+    return $allowed ??= wm_removal_allowed($config['auth_token'], (string) ($_SERVER['REMOTE_ADDR'] ?? ''), wm_own_addresses());
+}
+
+function wm_require_manage(array $config): void
+{
+    if (! wm_can_manage($config)) {
+        wm_json(['errors' => [
+            'Removing worktrees, running jobs and reading logs work only on this machine unless auth_token is set in config.php.',
+        ]], 403);
+    }
+}
+
+/**
+ * The /worktree skill script, which the create job runs.
+ */
+function wm_create_script(): string
+{
+    return __DIR__.'/skills/worktree/scripts/new-worktree.sh';
+}
+
+/**
+ * Start a command detached from this request, in its own session, so it keeps
+ * running after the response is sent.
+ *
+ * A child inherits this server's sockets. Holding the request's socket would
+ * keep the response open until the job ends, and holding the listening socket
+ * would keep the manager's port bound across a restart, so every descriptor
+ * above stderr is closed first.
+ *
+ * @param  list<string>  $argv
+ */
+function wm_spawn(array $argv): void
+{
+    $closeAndRun = 'for fd in /proc/$$/fd/*; do n=${fd##*/}; [ "$n" -gt 2 ] && eval "exec $n>&-"; done; exec setsid "$@"';
+
+    exec('bash -c '.escapeshellarg($closeAndRun).' spawn '.implode(' ', array_map('escapeshellarg', $argv)).' < /dev/null > /dev/null 2>&1 &');
+}
+
+/**
+ * Every job record, newest first.
+ *
+ * @return list<array<string, mixed>>
+ */
+function wm_jobs(array $config): array
+{
+    $dir = wm_job_dir($config);
+    $jobs = [];
+
+    foreach (glob($dir.'/*.json') ?: [] as $file) {
+        $job = wm_job_read($dir, basename($file, '.json'));
+
+        if ($job !== null) {
+            $jobs[] = $job;
+        }
+    }
+
+    usort($jobs, static fn (array $a, array $b): int => $b['created_at'] <=> $a['created_at']);
+
+    return $jobs;
+}
+
+/**
+ * A job as the page sees it: no arguments or environment, plus whether it runs.
+ *
+ * @param  array<string, mixed>  $job
+ * @return array<string, mixed>
+ */
+function wm_job_summary(array $job): array
+{
+    return [
+        'id' => $job['id'],
+        'kind' => $job['kind'],
+        'label' => $job['label'],
+        'path' => $job['path'],
+        'created_at' => $job['created_at'],
+        'finished_at' => $job['finished_at'] ?? null,
+        'exit_code' => $job['exit_code'] ?? null,
+        'running' => wm_job_running($job, time()),
+    ];
+}
+
+/**
+ * The running job for a worktree, or null.
+ *
+ * @return array<string, mixed>|null
+ */
+function wm_running_job_for(array $config, string $path): ?array
+{
+    foreach (wm_jobs($config) as $job) {
+        if (wm_path_in((string) $job['path'], [$path]) && wm_job_running($job, time())) {
+            return $job;
+        }
+    }
+
+    return null;
+}
+
+/**
+ * Record a job, start its runner, and keep only the newest 50 records.
+ *
+ * @param  list<string>  $argv
+ * @return array<string, mixed>
+ */
+function wm_start_job(array $config, string $kind, string $label, string $path, array $argv, string $cwd): array
+{
+    $dir = wm_job_dir($config);
+    @mkdir($dir, 0775, true);
+
+    $job = [
+        'id' => bin2hex(random_bytes(8)),
+        'kind' => $kind,
+        'label' => $label,
+        'path' => $path,
+        'argv' => $argv,
+        'cwd' => $cwd,
+        'env' => [
+            'PATH' => wm_job_path($config, (string) getenv('PATH'), (string) getenv('HOME')),
+            'GIT_TERMINAL_PROMPT' => '0',
+            'COMPOSER_NO_INTERACTION' => '1',
+            // The create script calls back into this manager; this is the port it really listens on.
+            'WM_PORT' => (string) ($_SERVER['SERVER_PORT'] ?? $config['port']),
+        ],
+        'created_at' => time(),
+        'finished_at' => null,
+        'exit_code' => null,
+        'pid' => null,
+    ];
+
+    wm_job_write($dir, $job);
+    touch($dir.'/'.$job['id'].'.log');
+    wm_spawn([PHP_BINARY, __DIR__.'/bin/job.php', $job['id']]);
+
+    foreach (array_slice(wm_jobs($config), 50) as $old) {
+        if (! wm_job_running($old, time())) {
+            @unlink($dir.'/'.$old['id'].'.json');
+            @unlink($dir.'/'.$old['id'].'.log');
+        }
+    }
+
+    return $job;
+}
+
+/**
+ * Cleanup insights from the cache, starting a background refresh when the
+ * cache is missing, older than ten minutes, or a refresh was asked for.
+ *
+ * @return array{generated_at: int|null, base: string|null, refreshing: bool, worktrees: array<string, array<string, mixed>>}
+ */
+function wm_insights(array $state, array $config, bool $refresh): array
+{
+    $var = wm_var_dir($config);
+    @mkdir($var, 0775, true);
+
+    $cache = is_file($var.'/insights.json')
+        ? (json_decode((string) file_get_contents($var.'/insights.json'), true) ?: [])
+        : [];
+
+    $lock = @fopen($var.'/insights.lock', 'c');
+    $refreshing = $lock !== false && ! flock($lock, LOCK_EX | LOCK_NB);
+    if ($lock !== false) {
+        flock($lock, LOCK_UN);
+        fclose($lock);
+    }
+
+    if (! $refreshing && ($refresh || ($cache['generated_at'] ?? 0) < time() - 600)) {
+        wm_spawn([PHP_BINARY, __DIR__.'/bin/insights.php']);
+        $refreshing = true;
+    }
+
+    $locks = array_filter($state['meta'] ?? [], static fn (array $meta): bool => ($meta['locked'] ?? false) === true);
+    $worktrees = [];
+
+    foreach ((array) ($cache['worktrees'] ?? []) as $path => $insight) {
+        $insight['candidate'] = wm_cleanup_candidate($insight, isset($locks[$path]), time(), (int) $config['cleanup_idle_days']);
+        $worktrees[$path] = $insight;
+    }
+
+    return [
+        'generated_at' => $cache['generated_at'] ?? null,
+        'base' => $cache['base'] ?? null,
+        'refreshing' => $refreshing,
+        'idle_days' => (int) $config['cleanup_idle_days'],
+        'worktrees' => $worktrees,
+    ];
+}
+
+/**
+ * Health of every service: an HTTP request to each running, applied port, all
+ * at once so one slow app does not hold up the rest.
+ *
+ * Each request boots an app, so results are shared: kept for 50 seconds while
+ * the services and the live config stay the same, and a request that arrives
+ * during a check waits for it rather than starting another.
+ *
+ * @return array<string, array{state: string, code: int|null, ms: int|null, detail: string|null}>
+ */
+function wm_health(array $state, array $config): array
+{
+    $liveText = ($config['managed_conf'] !== null && is_readable($config['managed_conf']))
+        ? (string) file_get_contents($config['managed_conf'])
+        : '';
+    $signature = md5(json_encode($state['services']).$liveText.$config['health_path']);
+
+    $var = wm_var_dir($config);
+    @mkdir($var, 0775, true);
+    $lock = @fopen($var.'/health.lock', 'c');
+    if ($lock !== false) {
+        flock($lock, LOCK_EX);
+    }
+
+    $cached = json_decode((string) @file_get_contents($var.'/health.json'), true);
+    if (is_array($cached) && ($cached['signature'] ?? '') === $signature && ($cached['at'] ?? 0) > time() - 50) {
+        return $cached['health'];
+    }
+
+    $health = wm_probe_services($state, $config, wm_import_config($liveText, $config));
+
+    $temp = $var.'/health.json.'.getmypid().'.tmp';
+    if (@file_put_contents($temp, (string) json_encode(['signature' => $signature, 'at' => time(), 'health' => $health])) !== false) {
+        @rename($temp, $var.'/health.json');
+    }
+
+    return $health;
+}
+
+/**
+ * Request health_path from every running service whose vhost is live.
+ *
+ * @param  list<array{port: int, path: string}>  $live  Vhosts in the config Apache runs
+ * @return array<string, array{state: string, code: int|null, ms: int|null, detail: string|null}>
+ */
+function wm_probe_services(array $state, array $config, array $live): array
+{
+    $timeout = 10;
+
+    $multi = curl_multi_init();
+    $handles = [];
+    $health = [];
+
+    foreach ($state['services'] as $service) {
+        $applied = false;
+        foreach ($live as $vhost) {
+            if ($vhost['port'] === (int) $service['port'] && wm_path_in($vhost['path'], [$service['path']])) {
+                $applied = true;
+            }
+        }
+
+        $enabled = ($service['enabled'] ?? true) !== false;
+        $health[$service['id']] = ['state' => wm_health_state($enabled, $applied, null), 'code' => null, 'ms' => null, 'detail' => null];
+
+        if (! $enabled || ! $applied) {
+            continue;
+        }
+
+        $handle = curl_init(sprintf('http://127.0.0.1:%d/%s', $service['port'], ltrim((string) $config['health_path'], '/')));
+        curl_setopt_array($handle, [
+            CURLOPT_NOBODY => true,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_CONNECTTIMEOUT => 2,
+            CURLOPT_TIMEOUT => $timeout,
+            CURLOPT_FOLLOWLOCATION => false,
+        ]);
+        curl_multi_add_handle($multi, $handle);
+        $handles[$service['id']] = $handle;
+    }
+
+    // curl_errno() does not report on handles run by a multi handle; each
+    // transfer's own result comes from curl_multi_info_read().
+    $results = [];
+    do {
+        $status = curl_multi_exec($multi, $active);
+        while (($done = curl_multi_info_read($multi)) !== false) {
+            $results[spl_object_id($done['handle'])] = (int) $done['result'];
+        }
+        if ($active) {
+            curl_multi_select($multi, 1.0);
+        }
+    } while ($active && $status === CURLM_OK);
+
+    foreach ($handles as $id => $handle) {
+        $code = (int) curl_getinfo($handle, CURLINFO_RESPONSE_CODE);
+        $probe = wm_probe_result($results[spl_object_id($handle)] ?? CURLE_OK, $code, $timeout);
+
+        $health[$id] = [
+            'state' => $probe['state'],
+            'code' => $code === 0 ? null : $code,
+            'ms' => (int) round(curl_getinfo($handle, CURLINFO_TOTAL_TIME) * 1000),
+            'detail' => $probe['detail'],
+        ];
+
+        curl_multi_remove_handle($multi, $handle);
+    }
+
+    curl_multi_close($multi);
+
+    return $health;
 }
 
 // ---------------------------------------------------------------------------
@@ -726,11 +1056,7 @@ switch (true) {
         // no break
 
     case $path === '/api/worktrees/remove' && $method === 'POST':
-        if (! wm_removal_allowed($config['auth_token'], (string) ($_SERVER['REMOTE_ADDR'] ?? ''), wm_own_addresses())) {
-            wm_json(['errors' => [
-                'Removing worktrees deletes files, so without auth_token it works only on this machine. Set auth_token in config.php to allow it from others.',
-            ]], 403);
-        }
+        wm_require_manage($config);
 
         $target = rtrim(trim((string) ($input['path'] ?? '')), '/');
         $blocker = wm_removal_blocker(
@@ -739,8 +1065,16 @@ switch (true) {
             $allowedPaths,
             $config['repo_root'],
             wm_served_paths($config),
-            array_keys($state['removing'])
+            array_keys($state['removing']),
+            array_map(
+                static fn (array $meta): string => (string) ($meta['owner'] ?? ''),
+                array_filter($state['meta'], static fn (array $meta): bool => ($meta['locked'] ?? false) === true)
+            )
         );
+
+        if ($blocker === null && wm_running_job_for($config, $target) !== null) {
+            $blocker = sprintf('A job is still running in "%s". Wait for it to finish.', basename($target));
+        }
 
         if ($blocker !== null) {
             wm_json(['errors' => [$blocker]], 422);
@@ -797,6 +1131,7 @@ switch (true) {
             $state['services'],
             static fn (array $s): bool => ! in_array(rtrim($s['path'], '/'), [$real, $target], true)
         ));
+        unset($state['meta'][$real], $state['meta'][$target]);
         wm_save_state($state);
 
         wm_json([
@@ -890,6 +1225,176 @@ switch (true) {
             'dir' => $dir,
             'branch_exists' => $mode['exists'],
         ]);
+
+        // no break
+
+    case $path === '/api/insights' && $method === 'GET':
+        wm_json(wm_insights($state, $config, ($_GET['refresh'] ?? '') === '1'));
+
+        // no break
+
+    case $path === '/api/health' && $method === 'GET':
+        wm_json(['health' => wm_health($state, $config)]);
+
+        // no break
+
+    case $path === '/api/meta' && $method === 'POST':
+        $target = rtrim(trim((string) ($input['path'] ?? '')), '/');
+
+        if (! wm_path_in($target, [...$allowedPaths, ...array_column($state['services'], 'path')])) {
+            wm_json(['errors' => ['That path is not a worktree of this repository.']], 422);
+        }
+
+        [$meta, $errors] = wm_validate_meta($input);
+
+        if ($errors !== []) {
+            wm_json(['errors' => $errors], 422);
+        }
+
+        if (wm_meta_is_empty($meta)) {
+            unset($state['meta'][$target]);
+        } else {
+            $state['meta'][$target] = $meta;
+        }
+
+        wm_save_state($state);
+        wm_json(['view' => wm_build_view($state, $config)]);
+
+        // no break
+
+    case $path === '/api/logs' && $method === 'GET':
+        wm_require_manage($config);
+
+        $target = rtrim(trim((string) ($_GET['path'] ?? '')), '/');
+        $source = (string) ($_GET['source'] ?? '');
+        $lines = max(20, min(1000, (int) ($_GET['lines'] ?? 200)));
+
+        if (! wm_path_in($target, $allowedPaths)) {
+            wm_json(['errors' => ['That path is not a worktree of this repository.']], 422);
+        }
+
+        if ($source === 'laravel') {
+            $file = wm_newest_laravel_log($target);
+        } elseif ($source === 'apache') {
+            $service = array_values(array_filter($state['services'], static fn (array $s): bool => wm_path_in($s['path'], [$target])))[0] ?? null;
+            $file = $service !== null ? wm_apache_error_log($service['id'], $config) : null;
+        } else {
+            wm_json(['errors' => ['Pick the apache or laravel log.']], 422);
+        }
+
+        $text = $file !== null ? wm_tail_file($file, $lines) : null;
+
+        wm_json([
+            'file' => $file,
+            'text' => $text,
+            'message' => match (true) {
+                $file === null && $source === 'apache' => 'Apache keeps a log only for a worktree that has a port here.',
+                $file === null => 'No storage/logs/laravel*.log in this worktree yet.',
+                $text === null => sprintf('%s does not exist yet or cannot be read by this app.', $file),
+                $text === '' => 'The log is empty.',
+                default => null,
+            },
+        ]);
+
+        // no break
+
+    case $path === '/api/jobs' && $method === 'GET':
+        wm_require_manage($config);
+        wm_json(['jobs' => array_map('wm_job_summary', array_slice(wm_jobs($config), 0, 20))]);
+
+        // no break
+
+    case preg_match('#^/api/jobs/([a-f0-9]{16})$#', $path, $match) === 1 && $method === 'GET':
+        wm_require_manage($config);
+
+        $job = wm_job_read(wm_job_dir($config), $match[1]);
+
+        if ($job === null) {
+            wm_json(['errors' => ['No such job.']], 404);
+        }
+
+        $log = wm_job_dir($config).'/'.$job['id'].'.log';
+        $offset = max(0, (int) ($_GET['offset'] ?? 0));
+        $size = is_file($log) ? (int) filesize($log) : 0;
+        $output = '';
+
+        if ($offset < $size) {
+            $handle = fopen($log, 'rb');
+            fseek($handle, $offset);
+            $output = (string) fread($handle, 262144);
+            fclose($handle);
+        }
+
+        wm_json(['job' => wm_job_summary($job), 'output' => $output, 'offset' => $offset + strlen($output)]);
+
+        // no break
+
+    case $path === '/api/jobs' && $method === 'POST':
+        wm_require_manage($config);
+
+        if (($input['kind'] ?? '') === 'create') {
+            $branch = trim((string) ($input['branch'] ?? ''));
+            $dir = trim((string) ($input['dir'] ?? '')) ?: wm_slug($branch);
+            $errors = [];
+
+            if (! wm_is_safe_branch($branch)) {
+                $errors[] = 'That is not a valid branch name.';
+            }
+            if (! wm_is_safe_dirname($dir)) {
+                $errors[] = 'Folder name may only contain letters, digits, dot, dash and underscore.';
+            }
+            if ($config['repo_root'] === null || ! is_executable(wm_create_script())) {
+                $errors[] = 'Creating needs a repository and an executable skills/worktree/scripts/new-worktree.sh.';
+            }
+            if (wm_next_free_port($state['services'], (int) $config['port_start'], (int) $config['port_end']) === null) {
+                $errors[] = 'Every port in the range is taken, so the new worktree could not be served.';
+            }
+            if ($errors === []) {
+                $branchState = wm_branch_state($config);
+                if (wm_resolve_branch_mode($branch, $branchState['local'], $branchState['checked_out'])['checked_out']) {
+                    $errors[] = sprintf('"%s" is already checked out in another worktree. Git allows a branch in only one.', $branch);
+                }
+            }
+            if ($errors !== []) {
+                wm_json(['errors' => $errors], 422);
+            }
+
+            $target = rtrim((string) $config['repo_root'], '/').'/'.trim((string) $config['worktree_dir'], '/').'/'.$dir;
+
+            if (wm_running_job_for($config, $target) !== null) {
+                wm_json(['errors' => [sprintf('"%s" is already being created.', $dir)]], 409);
+            }
+
+            $job = wm_start_job(
+                $config,
+                'create',
+                'Create '.$dir,
+                $target,
+                wm_create_command(wm_create_script(), $dir, $branch, ($input['npm'] ?? false) === true),
+                (string) $config['repo_root']
+            );
+
+            wm_json(['job' => wm_job_summary($job)]);
+        }
+
+        $target = rtrim(trim((string) ($input['path'] ?? '')), '/');
+        $action = wm_maintenance_actions()[(string) ($input['action'] ?? '')] ?? null;
+
+        if (! wm_path_in($target, $allowedPaths)) {
+            wm_json(['errors' => ['That path is not a worktree of this repository.']], 422);
+        }
+        if ($action === null || ! in_array($input['action'], wm_available_actions($target), true)) {
+            wm_json(['errors' => ['That action does not apply to this worktree.']], 422);
+        }
+
+        wm_refuse_if_removing($state, $target);
+
+        if (wm_running_job_for($config, $target) !== null) {
+            wm_json(['errors' => [sprintf('A job is already running in "%s". Wait for it to finish.', basename($target))]], 409);
+        }
+
+        $job = wm_start_job($config, 'maintenance', $action['label'], $target, $action['argv'], (string) realpath($target));
+        wm_json(['job' => wm_job_summary($job)]);
 
         // no break
 

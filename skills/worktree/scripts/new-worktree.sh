@@ -27,14 +27,17 @@ wm_curl() { curl -H @- "$@" <<<"X-WM-Token: ${WM_AUTH_TOKEN:-}"; }
 name=""; port=""; base="$WT_BASE"; branch=""; npm=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --port) port="$2"; shift 2 ;;
-    --base) base="$2"; shift 2 ;;
-    --branch) branch="$2"; shift 2 ;;
+    --port) port="${2:?--port needs a value}"; shift 2 ;;
+    --base) base="${2:?--base needs a value}"; shift 2 ;;
+    --branch) branch="${2:?--branch needs a value}"; shift 2 ;;
     --npm) npm=1; shift ;;
     *) name="$1"; shift ;;
   esac
 done
 [ -n "$name" ] || { echo "usage: new-worktree.sh <name> [--port N] [--base REF] [--branch NAME] [--npm]" >&2; exit 2; }
+# The name becomes a folder under worktree_dir, so it must not climb out of it.
+[[ "$name" =~ ^[A-Za-z0-9._-]+$ && "$name" != *..* ]] \
+  || { echo "ERROR: name may only contain letters, digits, dot, dash and underscore: $name" >&2; exit 2; }
 branch="${branch:-$name}"
 wt="$REPO/${WM_WORKTREE_DIR%/}/$name"
 

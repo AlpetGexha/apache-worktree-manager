@@ -59,6 +59,42 @@ function wm_default_config(): array
          * account, so the checkout's owner alone is rarely enough.
          */
         'writable_mode' => '777',
+
+        /*
+         * Branch a worktree's branch is checked against to call it merged.
+         * Defaults to the branch the main checkout has checked out.
+         */
+        'base_branch' => null,
+
+        /*
+         * Days without a commit before a merged, clean worktree is offered
+         * for cleanup.
+         */
+        'cleanup_idle_days' => 30,
+
+        /*
+         * Folder Apache writes the worktree vhost logs to. Defaults to
+         * ServerRoot/logs, where the generated relative ErrorLog lands.
+         */
+        'log_dir' => null,
+
+        /*
+         * Seconds a maintenance or create job may run before it is killed.
+         */
+        'job_timeout' => 1800,
+
+        /*
+         * Path requested to check that a running service answers. Laravel's
+         * /up boots the app without starting a session; an app without it
+         * answers 404, which still counts as up.
+         */
+        'health_path' => '/up',
+
+        /*
+         * Folders added to PATH for jobs, for a composer or npm the manager's
+         * own PATH lacks. The newest nvm node is added automatically.
+         */
+        'extra_path' => [],
     ];
 }
 
@@ -174,7 +210,7 @@ function wm_config(?string $appDir = null): array
         }
 
         $config[$key] = match (true) {
-            in_array($key, ['port_start', 'port_end', 'port'], true) => (int) $env,
+            in_array($key, ['port_start', 'port_end', 'port', 'cleanup_idle_days', 'job_timeout'], true) => (int) $env,
             is_array(wm_default_config()[$key]) => array_values(array_filter(array_map('trim', explode(',', $env)))),
             default => $env,
         };
@@ -787,6 +823,7 @@ function wm_detect_host_ip(): string
  * @param  list<string>  $allowedPaths  Worktrees git reports, main checkout excluded
  * @param  list<string>  $servedPaths  DocumentRoots in the config Apache is running
  * @param  list<string>  $removingPaths  Worktrees another request is removing
+ * @param  array<string, string>  $locks  Locked worktree path => who locked it
  */
 function wm_removal_blocker(
     string $path,
@@ -795,6 +832,7 @@ function wm_removal_blocker(
     ?string $repoRoot,
     array $servedPaths = [],
     array $removingPaths = [],
+    array $locks = [],
 ): ?string {
     $path = rtrim(trim($path), '/');
 
@@ -830,6 +868,12 @@ function wm_removal_blocker(
 
     if (wm_path_in($real, $removingPaths)) {
         return sprintf('"%s" is already being removed.', basename($real));
+    }
+
+    foreach ($locks as $lockedPath => $owner) {
+        if (wm_path_in($real, [(string) $lockedPath])) {
+            return sprintf('"%s" is locked%s. Unlock it before removing.', basename($real), $owner !== '' ? ' by '.$owner : '');
+        }
     }
 
     if (wm_path_served($real, $servedPaths)) {
@@ -1069,4 +1113,461 @@ function wm_format_kib(int $kib): string
     }
 
     return ($unit === 0 ? (string) (int) $size : number_format($size, 1)).' '.$units[$unit];
+}
+
+/**
+ * Local branches, from
+ * `git for-each-ref --format='%(refname:short)%09%(committerdate:unix)%09%(upstream:track)' refs/heads`.
+ *
+ * "gone" means the branch tracked a remote branch that no longer exists, which
+ * is what deleting a branch after merging its pull request leaves behind. It
+ * catches the squash merges that `git branch --merged` cannot see.
+ *
+ * @return array<string, array{date: int, gone: bool}>
+ */
+function wm_parse_branch_refs(string $output): array
+{
+    $branches = [];
+
+    foreach (explode("\n", $output) as $line) {
+        $parts = explode("\t", rtrim($line, "\r"));
+
+        if (count($parts) < 2 || $parts[0] === '') {
+            continue;
+        }
+
+        $branches[$parts[0]] = [
+            'date' => (int) $parts[1],
+            'gone' => str_contains($parts[2] ?? '', 'gone'),
+        ];
+    }
+
+    return $branches;
+}
+
+/**
+ * True when a worktree looks finished with: its branch is merged or its remote
+ * branch was deleted, nothing is uncommitted, it has had no commit for
+ * $idleDays, and nobody has locked it.
+ *
+ * Removing keeps the branch, so uncommitted work is all that is at stake. That
+ * is why a status that could not be read never counts as clean.
+ *
+ * @param  array{merged?: bool, gone?: bool, dirty?: int|null, last_commit?: int|null}  $insight
+ */
+function wm_cleanup_candidate(array $insight, bool $locked, int $now, int $idleDays): bool
+{
+    if ($locked) {
+        return false;
+    }
+
+    if (! ($insight['merged'] ?? false) && ! ($insight['gone'] ?? false)) {
+        return false;
+    }
+
+    if (($insight['dirty'] ?? null) !== 0) {
+        return false;
+    }
+
+    $lastCommit = $insight['last_commit'] ?? null;
+
+    return $lastCommit !== null && $now - $lastCommit >= $idleDays * 86400;
+}
+
+/**
+ * How a service is doing, from its settings and an HTTP request to its port.
+ *
+ * "pending" is a service Apache cannot be serving yet because its port is not
+ * in the live config, so a failed request there is not an outage.
+ *
+ * @return 'stopped'|'pending'|'down'|'error'|'ok'
+ */
+function wm_health_state(bool $enabled, bool $applied, ?int $httpCode): string
+{
+    return match (true) {
+        ! $enabled => 'stopped',
+        ! $applied => 'pending',
+        $httpCode === null || $httpCode === 0 => 'down',
+        $httpCode >= 500 => 'error',
+        default => 'ok',
+    };
+}
+
+/**
+ * Health of one finished request from its curl result and HTTP status.
+ *
+ * A timeout means something accepted the connection but the app did not
+ * answer in time, which is a slow app rather than a missing one.
+ *
+ * @return array{state: string, detail: string|null}
+ */
+function wm_probe_result(int $curlResult, int $httpCode, int $timeout): array
+{
+    return match ($curlResult) {
+        CURLE_OK => ['state' => wm_health_state(true, true, $httpCode), 'detail' => null],
+        CURLE_OPERATION_TIMEDOUT => ['state' => 'error', 'detail' => sprintf('No answer within %d seconds.', $timeout)],
+        default => ['state' => 'down', 'detail' => curl_strerror($curlResult)],
+    };
+}
+
+/**
+ * The last $lines lines of a file, reading at most $maxBytes from its end, or
+ * null when it cannot be read.
+ */
+function wm_tail_file(string $file, int $lines, int $maxBytes = 262144): ?string
+{
+    if (! is_file($file) || ! is_readable($file)) {
+        return null;
+    }
+
+    $handle = fopen($file, 'rb');
+
+    if ($handle === false) {
+        return null;
+    }
+
+    $offset = max(0, (int) filesize($file) - $maxBytes);
+    fseek($handle, $offset);
+    $chunk = (string) stream_get_contents($handle);
+    fclose($handle);
+
+    $all = preg_split('/\R/', rtrim($chunk, "\r\n")) ?: [];
+
+    // Reading from the middle of the file starts partway through a line.
+    if ($offset > 0) {
+        array_shift($all);
+    }
+
+    return implode("\n", array_slice($all, -$lines));
+}
+
+/**
+ * The most recently written Laravel log inside a worktree, or null.
+ *
+ * A log symlinked out of the worktree is skipped: it is not this worktree's
+ * log, and following it would let the page read any file.
+ */
+function wm_newest_laravel_log(string $worktree): ?string
+{
+    $root = realpath($worktree);
+
+    if ($root === false) {
+        return null;
+    }
+
+    $newest = null;
+    $newestTime = -1;
+
+    foreach (glob($root.'/storage/logs/laravel*.log') ?: [] as $file) {
+        $real = realpath($file);
+
+        if ($real === false || ! str_starts_with($real, $root.'/') || ! is_file($real)) {
+            continue;
+        }
+
+        if ((int) filemtime($real) > $newestTime) {
+            $newest = $real;
+            $newestTime = (int) filemtime($real);
+        }
+    }
+
+    return $newest;
+}
+
+/**
+ * ServerRoot from an Apache config file, or null when it sets none.
+ */
+function wm_conf_server_root(string $file): ?string
+{
+    $text = is_readable($file) ? (string) file_get_contents($file) : '';
+
+    return preg_match('/^\s*ServerRoot\s+"?([^"\n]+?)"?\s*$/mi', $text, $match) === 1
+        ? rtrim($match[1], '/')
+        : null;
+}
+
+/**
+ * Apache error log of a worktree's vhost: the relative ErrorLog the generated
+ * config writes, under log_dir or ServerRoot/logs.
+ *
+ * @param  array<string, mixed>  $config
+ */
+function wm_apache_error_log(string $id, array $config): ?string
+{
+    $dir = $config['log_dir'] ?? null;
+
+    if ($dir === null && ($config['main_conf'] ?? null) !== null) {
+        $root = wm_conf_server_root((string) $config['main_conf']);
+        $dir = $root !== null ? $root.'/logs' : null;
+    }
+
+    return $dir === null ? null : rtrim((string) $dir, '/').'/worktree-'.wm_slug($id).'-error_log';
+}
+
+/**
+ * Maintenance a worktree can run from the page. The list is fixed, so a
+ * request names an action and never a command.
+ *
+ * @return array<string, array{label: string, needs: string, argv: list<string>}>
+ */
+function wm_maintenance_actions(): array
+{
+    return [
+        'clear' => ['label' => 'Clear caches', 'needs' => 'artisan', 'argv' => ['php', 'artisan', 'optimize:clear']],
+        'autoload' => ['label' => 'Dump autoload', 'needs' => 'composer.json', 'argv' => ['composer', 'dump-autoload']],
+        'composer' => ['label' => 'Composer install', 'needs' => 'composer.json', 'argv' => ['composer', 'install', '--no-interaction']],
+        'assets' => ['label' => 'Build assets', 'needs' => 'package.json', 'argv' => ['sh', '-c', 'npm install && npm run build']],
+    ];
+}
+
+/**
+ * Maintenance actions that apply to a worktree, by the file each needs.
+ *
+ * @return list<string>
+ */
+function wm_available_actions(string $worktree): array
+{
+    return array_keys(array_filter(
+        wm_maintenance_actions(),
+        static fn (array $action): bool => is_file(rtrim($worktree, '/').'/'.$action['needs'])
+    ));
+}
+
+/**
+ * Owner, note, link and lock for a worktree, cleaned, with any errors.
+ *
+ * The link becomes an href, so only http and https are accepted.
+ *
+ * @param  array<string, mixed>  $input
+ * @return array{0: array{owner: string, note: string, link: string, locked: bool}, 1: list<string>}
+ */
+function wm_validate_meta(array $input): array
+{
+    $meta = [
+        'owner' => trim((string) ($input['owner'] ?? '')),
+        'note' => trim(str_replace("\r", '', (string) ($input['note'] ?? ''))),
+        'link' => trim((string) ($input['link'] ?? '')),
+        'locked' => ($input['locked'] ?? false) === true,
+    ];
+
+    $errors = [];
+
+    if (strlen($meta['owner']) > 60 || strlen($meta['link']) > 500 || strlen($meta['note']) > 1000) {
+        $errors[] = 'Owner is limited to 60 characters, link to 500 and note to 1000.';
+    }
+
+    if (preg_match('/[\x00-\x1f\x7f]/', $meta['owner'].$meta['link']) === 1
+        || preg_match('/[\x00-\x08\x0b-\x1f\x7f]/', $meta['note']) === 1) {
+        $errors[] = 'Owner, note and link cannot contain control characters.';
+    }
+
+    if ($meta['link'] !== ''
+        && (filter_var($meta['link'], FILTER_VALIDATE_URL) === false || preg_match('#^https?://#i', $meta['link']) !== 1)) {
+        $errors[] = 'Link must be an http:// or https:// address.';
+    }
+
+    return [$meta, $errors];
+}
+
+/**
+ * True when a worktree's metadata holds nothing worth keeping.
+ *
+ * @param  array{owner: string, note: string, link: string, locked: bool}  $meta
+ */
+function wm_meta_is_empty(array $meta): bool
+{
+    return $meta['owner'] === '' && $meta['note'] === '' && $meta['link'] === '' && ! $meta['locked'];
+}
+
+/**
+ * Arguments for the /worktree skill script, which creates, prepares, registers
+ * and applies a worktree.
+ *
+ * @return list<string>
+ */
+function wm_create_command(string $script, string $dir, string $branch, bool $npm): array
+{
+    return [$script, $dir, '--branch', $branch, ...($npm ? ['--npm'] : [])];
+}
+
+/**
+ * A KEY=value setting from a shell-style env file, quotes removed, or null.
+ */
+function wm_read_env_value(string $file, string $key): ?string
+{
+    if (! is_readable($file)) {
+        return null;
+    }
+
+    foreach (file($file) ?: [] as $line) {
+        if (preg_match('/^\s*'.preg_quote($key, '/').'=(["\']?)(.*?)\1\s*$/', rtrim($line, "\r\n"), $match) === 1) {
+            return $match[2];
+        }
+    }
+
+    return null;
+}
+
+/**
+ * PATH for jobs: the manager's own, then extra_path, then the newest nvm node
+ * when npm is still missing. A manager started by systemd or from a non-login
+ * shell usually has no nvm on its PATH.
+ *
+ * @param  array<string, mixed>  $config
+ */
+function wm_job_path(array $config, string $path, string $home): string
+{
+    $dirs = array_values(array_filter(explode(':', $path)));
+
+    foreach ((array) ($config['extra_path'] ?? []) as $extra) {
+        $dirs[] = rtrim((string) $extra, '/');
+    }
+
+    $hasNpm = array_filter($dirs, static fn (string $dir): bool => is_executable($dir.'/npm')) !== [];
+
+    if (! $hasNpm && $home !== '') {
+        $nodes = glob($home.'/.nvm/versions/node/*/bin') ?: [];
+        usort($nodes, static fn (string $a, string $b): int => version_compare(
+            ltrim(basename(dirname($a)), 'v'),
+            ltrim(basename(dirname($b)), 'v')
+        ));
+
+        if ($nodes !== []) {
+            $dirs[] = end($nodes);
+        }
+    }
+
+    return implode(':', array_values(array_unique($dirs)));
+}
+
+/**
+ * Folder for the manager's runtime files: the insights cache and job logs.
+ *
+ * @param  array<string, mixed>  $config
+ */
+function wm_var_dir(array $config): string
+{
+    return rtrim((string) $config['app_dir'], '/').'/var';
+}
+
+/**
+ * @param  array<string, mixed>  $config
+ */
+function wm_job_dir(array $config): string
+{
+    return wm_var_dir($config).'/jobs';
+}
+
+/**
+ * True when a string has the shape of a job id this manager hands out.
+ */
+function wm_is_job_id(string $id): bool
+{
+    return preg_match('/^[a-f0-9]{16}$/', $id) === 1;
+}
+
+/**
+ * A job's record, or null when there is none.
+ *
+ * @return array<string, mixed>|null
+ */
+function wm_job_read(string $dir, string $id): ?array
+{
+    if (! wm_is_job_id($id) || ! is_file($dir.'/'.$id.'.json')) {
+        return null;
+    }
+
+    $job = json_decode((string) file_get_contents($dir.'/'.$id.'.json'), true);
+
+    return is_array($job) ? $job : null;
+}
+
+/**
+ * Write a job's record atomically, so a reader never sees half of it.
+ *
+ * @param  array<string, mixed>  $job
+ */
+function wm_job_write(string $dir, array $job): void
+{
+    $temp = $dir.'/'.$job['id'].'.json.'.getmypid().'.tmp';
+    file_put_contents($temp, (string) json_encode($job, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+    rename($temp, $dir.'/'.$job['id'].'.json');
+}
+
+/**
+ * True while a job's runner is still alive.
+ *
+ * A runner records its pid as it starts, so a job without one is running only
+ * for the moment after it was launched.
+ *
+ * @param  array<string, mixed>  $job
+ */
+function wm_job_running(array $job, int $now): bool
+{
+    if (($job['finished_at'] ?? null) !== null) {
+        return false;
+    }
+
+    $pid = (int) ($job['pid'] ?? 0);
+
+    if ($pid === 0) {
+        return $now - (int) ($job['created_at'] ?? 0) < 15;
+    }
+
+    return function_exists('posix_kill') ? posix_kill($pid, 0) : is_dir('/proc/'.$pid);
+}
+
+/**
+ * What the cleanup view needs about each worktree.
+ *
+ * Slow, because status and du visit every file, so bin/insights.php runs it in
+ * the background and caches the result. safe.directory names each worktree
+ * explicitly: on a shared machine they are often owned by another account, and
+ * git refuses those otherwise.
+ *
+ * @param  list<array{path: string, branch: string}>  $worktrees  Main checkout excluded
+ * @return array<string, array{branch: string, merged: bool, gone: bool, last_commit: int|null, dirty: int|null, size_kib: int|null}>
+ */
+function wm_collect_insights(string $repoRoot, string $base, array $worktrees): array
+{
+    $repo = 'git -C '.escapeshellarg($repoRoot);
+
+    $refs = wm_parse_branch_refs((string) shell_exec(
+        $repo.' for-each-ref '.escapeshellarg('--format=%(refname:short)%09%(committerdate:unix)%09%(upstream:track)').' refs/heads 2>/dev/null'
+    ));
+
+    $merged = array_flip(array_filter(array_map('trim', explode("\n", (string) shell_exec(
+        $repo.' branch --format=%\(refname:short\) --merged '.escapeshellarg($base).' 2>/dev/null'
+    )))));
+
+    $insights = [];
+
+    foreach ($worktrees as $worktree) {
+        $path = rtrim($worktree['path'], '/');
+        $branch = $worktree['branch'];
+        $git = 'git -c safe.directory='.escapeshellarg($path).' -C '.escapeshellarg($path);
+
+        $status = [];
+        $statusCode = 0;
+        exec($git.' status --porcelain 2>/dev/null', $status, $statusCode);
+
+        $lastCommit = $refs[$branch]['date'] ?? null;
+        if ($lastCommit === null) {
+            $committed = trim((string) shell_exec($git.' log -1 --format=%ct 2>/dev/null'));
+            $lastCommit = $committed === '' ? null : (int) $committed;
+        }
+
+        $size = trim((string) shell_exec('du -sk '.escapeshellarg($path).' 2>/dev/null | cut -f1'));
+
+        $insights[$path] = [
+            'branch' => $branch,
+            'merged' => isset($merged[$branch]),
+            'gone' => $refs[$branch]['gone'] ?? false,
+            'last_commit' => $lastCommit,
+            'dirty' => $statusCode === 0 ? count($status) : null,
+            'size_kib' => $size === '' ? null : (int) $size,
+        ];
+    }
+
+    return $insights;
 }

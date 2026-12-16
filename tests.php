@@ -776,6 +776,204 @@ check('reports a folder it cannot write, leaving the old file in place', functio
 @rmdir($stageDir.'/generated');
 @rmdir($stageDir);
 
+group('wm_removal_blocker — locks');
+check('refuses a locked worktree, naming who locked it', function () use ($removeTree, $removeRoot) {
+    @mkdir($removeTree, 0777, true);
+    $blocker = (string) wm_removal_blocker($removeTree, [], [$removeTree], $removeRoot, [], [], [$removeTree => 'alice']);
+    @rmdir($removeTree);
+    assertContains('locked by alice', $blocker);
+});
+
+group('wm_parse_branch_refs');
+check('reads date and a deleted upstream', function () {
+    $refs = wm_parse_branch_refs("feature/a\t1700000000\t[gone]\nfix-b\t1700000100\t[ahead 2]\nlocal\t1700000200\t\n");
+    assertSame(['date' => 1700000000, 'gone' => true], $refs['feature/a']);
+    assertSame(false, $refs['fix-b']['gone']);
+    assertSame(1700000200, $refs['local']['date']);
+});
+check('skips blank lines', fn () => assertSame([], wm_parse_branch_refs("\n\n")));
+
+group('wm_cleanup_candidate');
+$now = 1800000000;
+$old = $now - 40 * 86400;
+check('offers a merged, clean, idle worktree', fn () => assertSame(true, wm_cleanup_candidate(['merged' => true, 'dirty' => 0, 'last_commit' => $old], false, $now, 30)));
+check('offers one whose remote branch is gone', fn () => assertSame(true, wm_cleanup_candidate(['gone' => true, 'dirty' => 0, 'last_commit' => $old], false, $now, 30)));
+check('keeps unmerged work', fn () => assertSame(false, wm_cleanup_candidate(['merged' => false, 'gone' => false, 'dirty' => 0, 'last_commit' => $old], false, $now, 30)));
+check('keeps uncommitted changes', fn () => assertSame(false, wm_cleanup_candidate(['merged' => true, 'dirty' => 3, 'last_commit' => $old], false, $now, 30)));
+check('keeps a worktree whose status could not be read', fn () => assertSame(false, wm_cleanup_candidate(['merged' => true, 'dirty' => null, 'last_commit' => $old], false, $now, 30)));
+check('keeps recent work', fn () => assertSame(false, wm_cleanup_candidate(['merged' => true, 'dirty' => 0, 'last_commit' => $now - 86400], false, $now, 30)));
+check('keeps a locked worktree', fn () => assertSame(false, wm_cleanup_candidate(['merged' => true, 'dirty' => 0, 'last_commit' => $old], true, $now, 30)));
+
+group('wm_health_state');
+check('a stopped service is stopped whatever answers', fn () => assertSame('stopped', wm_health_state(false, true, 200)));
+check('a port not yet applied is pending, not down', fn () => assertSame('pending', wm_health_state(true, false, null)));
+check('no answer is down', fn () => assertSame('down', wm_health_state(true, true, null)));
+check('a server error is an error', fn () => assertSame('error', wm_health_state(true, true, 500)));
+check('a redirect or a 404 still means the app is up', function () {
+    assertSame('ok', wm_health_state(true, true, 302));
+    assertSame('ok', wm_health_state(true, true, 404));
+});
+
+group('wm_probe_result');
+check('reads the HTTP status of a finished request', fn () => assertSame(['state' => 'error', 'detail' => null], wm_probe_result(CURLE_OK, 500, 10)));
+check('calls a timeout slow, not down', fn () => assertSame(['state' => 'error', 'detail' => 'No answer within 10 seconds.'], wm_probe_result(CURLE_OPERATION_TIMEDOUT, 0, 10)));
+check('calls a refused connection down', fn () => assertSame('down', wm_probe_result(CURLE_COULDNT_CONNECT, 0, 10)['state']));
+
+group('logs');
+$logDir = sys_get_temp_dir().'/wm-logs-'.getmypid();
+@mkdir($logDir.'/wt/storage/logs', 0777, true);
+check('tails the last lines of a file', function () use ($logDir) {
+    file_put_contents($logDir.'/a.log', "one\ntwo\nthree\n");
+    assertSame("two\nthree", wm_tail_file($logDir.'/a.log', 2));
+});
+check('drops the partial first line when reading from the middle', function () use ($logDir) {
+    file_put_contents($logDir.'/b.log', "aaaaaaaaaa\nbbb\nccc\n");
+    assertSame("bbb\nccc", wm_tail_file($logDir.'/b.log', 10, 9));
+});
+check('returns null for a missing file', fn () => assertSame(null, wm_tail_file($logDir.'/missing.log', 10)));
+check('finds the newest Laravel log', function () use ($logDir) {
+    file_put_contents($logDir.'/wt/storage/logs/laravel-2026-01-01.log', 'old');
+    touch($logDir.'/wt/storage/logs/laravel-2026-01-01.log', time() - 100);
+    file_put_contents($logDir.'/wt/storage/logs/laravel.log', 'new');
+    assertSame(realpath($logDir.'/wt/storage/logs/laravel.log'), wm_newest_laravel_log($logDir.'/wt'));
+});
+check('ignores a log symlinked out of the worktree', function () use ($logDir) {
+    unlink($logDir.'/wt/storage/logs/laravel.log');
+    unlink($logDir.'/wt/storage/logs/laravel-2026-01-01.log');
+    symlink($logDir.'/a.log', $logDir.'/wt/storage/logs/laravel.log');
+    $found = wm_newest_laravel_log($logDir.'/wt');
+    unlink($logDir.'/wt/storage/logs/laravel.log');
+    assertSame(null, $found);
+});
+check('puts the Apache error log under ServerRoot/logs', function () use ($logDir) {
+    file_put_contents($logDir.'/httpd.conf', "ServerRoot \"/opt/lampp\"\nListen 80\n");
+    assertSame('/opt/lampp/logs/worktree-my-wt-error_log', wm_apache_error_log('my-wt', testConfig(['main_conf' => $logDir.'/httpd.conf'])));
+});
+check('prefers a configured log_dir', fn () => assertSame('/var/log/x/worktree-a-error_log', wm_apache_error_log('a', testConfig(['log_dir' => '/var/log/x/']))));
+foreach (['a.log', 'b.log', 'httpd.conf'] as $file) {
+    @unlink($logDir.'/'.$file);
+}
+@rmdir($logDir.'/wt/storage/logs');
+@rmdir($logDir.'/wt/storage');
+@rmdir($logDir.'/wt');
+@rmdir($logDir);
+
+group('wm_available_actions');
+check('offers only the actions whose file the worktree has', function () {
+    $dir = sys_get_temp_dir().'/wm-actions-'.getmypid();
+    @mkdir($dir);
+    touch($dir.'/artisan');
+    touch($dir.'/composer.json');
+    $actions = wm_available_actions($dir);
+    unlink($dir.'/artisan');
+    unlink($dir.'/composer.json');
+    rmdir($dir);
+    assertSame(['clear', 'autoload', 'composer'], $actions);
+});
+check('never builds a command from the request', function () {
+    foreach (wm_maintenance_actions() as $action) {
+        assertSame(true, is_array($action['argv']) && $action['argv'] !== []);
+    }
+});
+
+group('wm_validate_meta');
+check('accepts owner, note, link and lock', function () {
+    [$meta, $errors] = wm_validate_meta(['owner' => ' alice ', 'note' => "line one\r\nline two", 'link' => 'https://github.com/x/y/pull/1', 'locked' => true]);
+    assertSame([], $errors);
+    assertSame(['owner' => 'alice', 'note' => "line one\nline two", 'link' => 'https://github.com/x/y/pull/1', 'locked' => true], $meta);
+});
+check('refuses a link that is not http', fn () => assertSame(1, count(wm_validate_meta(['link' => 'javascript:alert(1)'])[1])));
+check('refuses control characters in the owner', fn () => assertSame(1, count(wm_validate_meta(['owner' => "a\nb"])[1])));
+check('refuses a note that is too long', fn () => assertSame(1, count(wm_validate_meta(['note' => str_repeat('x', 1001)])[1])));
+check('treats only true as locked', fn () => assertSame(false, wm_validate_meta(['locked' => 'yes'])[0]['locked']));
+check('knows empty metadata', function () {
+    assertSame(true, wm_meta_is_empty(wm_validate_meta([])[0]));
+    assertSame(false, wm_meta_is_empty(wm_validate_meta(['locked' => true])[0]));
+});
+
+group('wm_create_command');
+check('passes folder and branch as separate arguments', fn () => assertSame(
+    ['/s.sh', 'my-wt', '--branch', 'feature/x', '--npm'],
+    wm_create_command('/s.sh', 'my-wt', 'feature/x', true)
+));
+check('omits npm unless asked', fn () => assertSame(['/s.sh', 'a', '--branch', 'a'], wm_create_command('/s.sh', 'a', 'a', false)));
+
+group('wm_read_env_value');
+check('reads quoted and unquoted values', function () {
+    $file = sys_get_temp_dir().'/wm-env-'.getmypid();
+    file_put_contents($file, "WT_BASE=origin/develop\nWT_COPY=\".env storage/installed\"\n");
+    $base = wm_read_env_value($file, 'WT_BASE');
+    $copy = wm_read_env_value($file, 'WT_COPY');
+    $missing = wm_read_env_value($file, 'NOPE');
+    unlink($file);
+    assertSame('origin/develop', $base);
+    assertSame('.env storage/installed', $copy);
+    assertSame(null, $missing);
+});
+
+group('wm_job_path');
+check('adds the newest nvm node when npm is missing', function () {
+    $home = sys_get_temp_dir().'/wm-home-'.getmypid();
+    foreach (['v9.11.0', 'v22.1.0', 'v18.0.0'] as $version) {
+        @mkdir("$home/.nvm/versions/node/$version/bin", 0777, true);
+    }
+    $path = wm_job_path(testConfig(['extra_path' => ['/opt/x/']]), '/wm-none/a:/wm-none/b', $home);
+    foreach (['v9.11.0', 'v22.1.0', 'v18.0.0'] as $version) {
+        rmdir("$home/.nvm/versions/node/$version/bin");
+        rmdir("$home/.nvm/versions/node/$version");
+    }
+    rmdir("$home/.nvm/versions/node");
+    rmdir("$home/.nvm/versions");
+    rmdir("$home/.nvm");
+    rmdir($home);
+    assertSame("/wm-none/a:/wm-none/b:/opt/x:$home/.nvm/versions/node/v22.1.0/bin", $path);
+});
+
+group('jobs');
+$jobDir = sys_get_temp_dir().'/wm-jobs-'.getmypid();
+@mkdir($jobDir);
+check('accepts only ids it hands out', function () {
+    assertSame(true, wm_is_job_id('0123456789abcdef'));
+    assertSame(false, wm_is_job_id('../../etc/passwd'));
+});
+check('writes and reads a job', function () use ($jobDir) {
+    wm_job_write($jobDir, ['id' => 'aaaaaaaaaaaaaaaa', 'label' => 'x']);
+    assertSame('x', wm_job_read($jobDir, 'aaaaaaaaaaaaaaaa')['label']);
+    assertSame(null, wm_job_read($jobDir, 'bbbbbbbbbbbbbbbb'));
+});
+check('a finished job is not running', fn () => assertSame(false, wm_job_running(['finished_at' => 1, 'pid' => getmypid()], time())));
+check('a job whose runner is alive is running', fn () => assertSame(true, wm_job_running(['finished_at' => null, 'pid' => getmypid()], time())));
+check('a just-launched job without a pid is running, a stale one is not', function () {
+    assertSame(true, wm_job_running(['created_at' => time()], time()));
+    assertSame(false, wm_job_running(['created_at' => time() - 60], time()));
+});
+@unlink($jobDir.'/aaaaaaaaaaaaaaaa.json');
+@rmdir($jobDir);
+
+group('wm_collect_insights');
+check('reports merged, dirty and size for real worktrees', function () {
+    $repo = sys_get_temp_dir().'/wm-insights-'.getmypid();
+    $git = 'git -c user.email=t@t -c user.name=t -C '.escapeshellarg($repo);
+    @mkdir($repo);
+    shell_exec("$git init -q -b main && $git commit -q --allow-empty -m init");
+    shell_exec("$git worktree add -q $repo/wt-merged -b merged 2>&1");
+    shell_exec("$git worktree add -q $repo/wt-ahead -b ahead 2>&1");
+    shell_exec('git -c user.email=t@t -c user.name=t -C '.escapeshellarg("$repo/wt-ahead").' commit -q --allow-empty -m work');
+    file_put_contents("$repo/wt-ahead/new.txt", 'x');
+
+    $insights = wm_collect_insights($repo, 'main', [
+        ['path' => "$repo/wt-merged", 'branch' => 'merged'],
+        ['path' => "$repo/wt-ahead", 'branch' => 'ahead'],
+    ]);
+    shell_exec('rm -rf '.escapeshellarg($repo));
+
+    assertSame(true, $insights["$repo/wt-merged"]['merged']);
+    assertSame(0, $insights["$repo/wt-merged"]['dirty']);
+    assertSame(false, $insights["$repo/wt-ahead"]['merged']);
+    assertSame(1, $insights["$repo/wt-ahead"]['dirty']);
+    assertSame(true, is_int($insights["$repo/wt-ahead"]['size_kib']) && is_int($insights["$repo/wt-ahead"]['last_commit']));
+});
+
 group('wm_format_kib');
 check('keeps small sizes in KB', fn () => assertSame('512 KB', wm_format_kib(512)));
 check('scales to MB', fn () => assertSame('1.5 MB', wm_format_kib(1536)));

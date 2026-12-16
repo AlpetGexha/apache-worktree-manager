@@ -12,5 +12,8 @@ generated/
 # Project-specific settings for the /worktree skill.
 skills/worktree/local.env
 
+# Status cache and job output.
+var/
+
 # Temp files from atomic state saves, left only if a save crashed.
 services.json.*.tmp

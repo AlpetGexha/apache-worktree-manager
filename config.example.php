@@ -96,4 +96,29 @@ return [
      */
     // 'allowed_hosts' => ['worktrees.team.lan'],
 
+    /*
+     * Cleanup. A worktree is offered for removal when its branch is merged into
+     * base_branch (default: the main checkout's branch) or its remote branch is
+     * gone, nothing is uncommitted, and it has had no commit for this many days.
+     */
+    // 'base_branch' => 'develop',
+    // 'cleanup_idle_days' => 30,
+
+    /*
+     * Where Apache writes the worktree vhost logs, if not ServerRoot/logs.
+     */
+    // 'log_dir' => '/var/log/apache2',
+
+    /*
+     * Maintenance and create jobs: how long one may run, and folders to add to
+     * PATH when the manager's own PATH lacks composer or npm.
+     */
+    // 'job_timeout' => 1800,
+
+    /*
+     * Path requested to check that a running service answers.
+     */
+    // 'health_path' => '/up',
+    // 'extra_path' => ['/home/alice/.nvm/versions/node/v22.1.0/bin'],
+
 ];
