@@ -1735,10 +1735,29 @@ function rerender() {
   if (view && !isEditing()) render(view);
 }
 
+let loadedBuild = null;
+let updateNoticeShown = false;
+
 async function refresh() {
   if (busy || isEditing()) return;
   const data = await api('/api/state');
-  if (data) render(data);
+  if (data && !reloadIfUpdated(data.build)) render(data);
+}
+
+// A page left open across an update runs old code against the new API, which
+// can quietly disable buttons. Reload, unless that would lose unsaved work.
+function reloadIfUpdated(build) {
+  loadedBuild ??= build;
+  if (!build || build === loadedBuild) return false;
+  if (drafts.size === 0 && removing.size === 0) {
+    location.reload();
+    return true;
+  }
+  if (!updateNoticeShown) {
+    updateNoticeShown = true;
+    toast('The manager was updated. Save your changes, then reload this page.', 'warn');
+  }
+  return false;
 }
 
 refresh().then(() => {

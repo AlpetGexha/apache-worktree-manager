@@ -339,6 +339,7 @@ function wm_build_view(array $state, array $config): array
         'stale' => wm_stale_worktrees($config),
         'rail' => wm_build_rail($view, $config),
         'can_manage' => wm_can_manage($config),
+        'build' => wm_page_build(),
         'action_labels' => array_map(static fn (array $action): string => $action['label'], wm_maintenance_actions()),
         'owners' => $owners,
         'create' => [
@@ -493,6 +494,20 @@ function wm_can_manage(array $config): bool
     static $allowed = null;
 
     return $allowed ??= wm_removal_allowed($config['auth_token'], (string) ($_SERVER['REMOTE_ADDR'] ?? ''), wm_own_addresses());
+}
+
+/**
+ * Changes whenever the page or the API changes, so a page left open across an
+ * update can tell that its code no longer matches the API, and reload.
+ */
+function wm_page_build(): string
+{
+    $stamps = array_map(
+        static fn (string $file): string => (string) @filemtime(__DIR__.'/'.$file).'-'.(string) @filesize(__DIR__.'/'.$file),
+        ['index.html', 'server.php', 'lib.php']
+    );
+
+    return substr(md5(implode('|', $stamps)), 0, 12);
 }
 
 function wm_require_manage(array $config): void
@@ -840,6 +855,7 @@ if (isset($staticFiles[$path])) {
 
 if ($path === '/' || $path === '/index.html') {
     header('Content-Type: text/html; charset=utf-8');
+    header('Cache-Control: no-cache');
     readfile(__DIR__.'/index.html');
     exit;
 }
