@@ -646,6 +646,9 @@ check('refuses a stopped worktree Apache still serves until Apply', function () 
 check('refuses a worktree another request is already removing', function () use ($removeTree, $removeRoot) {
     assertContains('already being removed', (string) wm_removal_blocker($removeTree, [], [$removeTree], $removeRoot, [], [$removeTree]));
 });
+check('refuses a worktree that has another worktree inside it', function () use ($removeTree, $removeRoot) {
+    assertContains('Remove that one first', (string) wm_removal_blocker($removeTree, [], [$removeTree, $removeTree.'/.claude/worktrees/agent'], $removeRoot));
+});
 
 group('wm_unremovable_dir');
 check('allows a tree this user can delete', fn () => assertSame(null, wm_unremovable_dir($removeTree)));
@@ -682,6 +685,16 @@ check('follows includes relative to ServerRoot, skipping comments and loops', fn
     wm_conf_document_roots($confDir.'/httpd.conf')
 ));
 check('returns nothing for a missing file', fn () => assertSame([], wm_conf_document_roots($confDir.'/nope.conf')));
+check('reads an included directory and its subdirectories', function () use ($confDir) {
+    @mkdir($confDir.'/extra/sub', 0777, true);
+    file_put_contents($confDir.'/extra/sub/hand.conf', "DocumentRoot /srv/wt/hand/public\n");
+    file_put_contents($confDir.'/dir.conf', "Include $confDir/extra/\n");
+    $roots = wm_conf_document_roots($confDir.'/dir.conf');
+    unlink($confDir.'/dir.conf');
+    unlink($confDir.'/extra/sub/hand.conf');
+    rmdir($confDir.'/extra/sub');
+    assertContains('/srv/wt/hand/public', implode(' ', $roots));
+});
 unlink($confDir.'/extra/vhosts.conf');
 unlink($confDir.'/httpd.conf');
 rmdir($confDir.'/extra');

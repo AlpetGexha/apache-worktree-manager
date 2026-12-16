@@ -788,6 +788,12 @@ function wm_removal_blocker(
         return 'That path is not a worktree of this repository.';
     }
 
+    foreach ($allowed as $other) {
+        if (str_starts_with($other, $real.'/')) {
+            return sprintf('"%s" contains the worktree %s, which removing it would delete too. Remove that one first.', basename($real), $other);
+        }
+    }
+
     foreach ($services as $service) {
         $servicePath = realpath((string) $service['path']) ?: rtrim((string) $service['path'], '/');
 
@@ -869,6 +875,15 @@ function wm_conf_document_roots(string $file, ?string $serverRoot = null, array 
     $seen[$real] = true;
     $roots = [];
 
+    // Apache reads every file in an included directory and its subdirectories.
+    if (is_dir($real)) {
+        foreach (glob($real.'/*') ?: [] as $entry) {
+            array_push($roots, ...wm_conf_document_roots($entry, $serverRoot, $seen, $depth + 1));
+        }
+
+        return $roots;
+    }
+
     foreach (preg_split('/\R/', (string) file_get_contents($real)) ?: [] as $line) {
         if (! preg_match('/^\s*(ServerRoot|DocumentRoot|Include|IncludeOptional)\s+"?([^"]+?)"?\s*$/i', $line, $match)) {
             continue;
@@ -885,11 +900,7 @@ function wm_conf_document_roots(string $file, ?string $serverRoot = null, array 
             $pattern = str_starts_with($value, '/') ? $value : ($serverRoot ?? dirname($real)).'/'.$value;
 
             foreach (glob($pattern) ?: [] as $included) {
-                $paths = is_dir($included) ? (glob($included.'/*') ?: []) : [$included];
-
-                foreach ($paths as $path) {
-                    array_push($roots, ...wm_conf_document_roots($path, $serverRoot, $seen, $depth + 1));
-                }
+                array_push($roots, ...wm_conf_document_roots($included, $serverRoot, $seen, $depth + 1));
             }
         }
     }

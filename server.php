@@ -671,10 +671,12 @@ switch (true) {
         $state['services'][$second]['port'] = $firstPort;
         wm_save_state($state);
 
-        $warnings = array_filter([
-            wm_sync_env($state['services'][$first]['path'], sprintf('http://%s:%d', $state['host_ip'], $state['services'][$first]['port'])),
-            wm_sync_env($state['services'][$second]['path'], sprintf('http://%s:%d', $state['host_ip'], $state['services'][$second]['port'])),
-        ]);
+        $warnings = array_filter(array_map(
+            static fn (array $s): ?string => wm_path_in($s['path'], $allowedPaths)
+                ? wm_sync_env($s['path'], sprintf('http://%s:%d', $state['host_ip'], $s['port']))
+                : null,
+            [$state['services'][$first], $state['services'][$second]]
+        ));
         wm_json(['view' => wm_build_view($state, $config), 'warning' => $warnings === [] ? null : implode(' ', $warnings)]);
 
         // no break
