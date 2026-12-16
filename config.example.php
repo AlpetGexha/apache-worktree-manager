@@ -65,6 +65,14 @@ return [
     // 'worktree_dir' => '.worktrees',
 
     /*
+     * Accounts, comma-separated, whose folders inside a worktree Remove may
+     * take over (through the root helper) so it can delete what the web server
+     * created. install.sh adds the User Apache runs as. Rerun install.sh after
+     * changing this; never list a person's account.
+     */
+    // 'web_users' => 'www-data,daemon,apache,http',
+
+    /*
      * Directories a fresh worktree needs but git will not bring across, because
      * the project ignores them outright. Laravel's defaults are below; without
      * bootstrap/cache, composer install dies in its post-autoload-dump hook.

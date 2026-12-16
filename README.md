@@ -256,6 +256,7 @@ built-in defaults  ->  auto-detection  ->  config.php  ->  environment
 | `docroot_suffix` | `public` | Subdirectory Apache serves (`web`, or `''`) |
 | `server_name_pattern` | `worktree-%s.local` | `ServerName`; `%s` is the slug |
 | `worktree_dir` | `.worktrees` | Where the create command puts new worktrees |
+| `web_users` | `www-data,daemon,apache,http` | Accounts whose folders in a worktree Remove may take over. `install.sh` adds Apache's `User`, skips accounts that do not exist, and bakes the list into the helper: rerun it after a change |
 | `writable_dirs` | Laravel's set | Dirs a fresh worktree needs but git ignores |
 | `writable_mode` | `777` | Mode applied to those dirs |
 | `bind` | `0.0.0.0` | Interface the app listens on |
@@ -314,13 +315,27 @@ browser remembers it for the session and every API call carries it.
 The web app never runs as root. All privileged work is one script,
 `/usr/local/bin/worktree-apply`, which:
 
-- **takes no arguments** — the only thing crossing the privilege boundary is
-  "go"
+- takes **no arguments for Apply** — the only thing crossing the privilege
+  boundary is "go". Its one other command, `reclaim <worktree>`, lets Remove
+  delete what the web server created: it gives the app's user the *folders*
+  inside that worktree owned by a `web_users` account, and nothing else.
+  Deleting a file needs write access to its folder, not ownership of the file,
+  so every file keeps its owner. Remove asks for it only once git would go
+  ahead (no uncommitted changes unless forced, not locked), so a refused remove
+  leaves ownership as it was. The path must be inside the worktree folder and
+  registered as a worktree; the app's user can write git's registration files,
+  so that is a guard against mistakes, not a security boundary. What makes it
+  safe is that it never follows a symlink, never leaves the filesystem,
+  re-checks each folder's owner as it changes it, and that Linux will not move
+  another account's folder into a worktree.
 - has its paths **baked in at install time**, not read from a config file the
   app could write. If it read them at runtime, anyone able to reach the app
   could make root copy an arbitrary file to an arbitrary location.
 - is owned by root and not writable by the app's user
-- is the sole entry in a `NOPASSWD` sudoers rule scoped to your user
+- is the sole command in a `NOPASSWD` sudoers rule scoped to your user, and
+  only with no arguments or with `reclaim` and a path
+- refuses, at install, any baked-in value with a character that could break
+  out of the script (`$`, quotes, backslashes, backticks, newlines)
 
 ### What the app will and will not serve
 

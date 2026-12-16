@@ -671,6 +671,124 @@ check('finds a non-empty folder this user cannot write', function () use ($remov
 @rmdir($removeRoot.'/.worktrees');
 @rmdir($removeRoot);
 
+group('wm_helper_can_reclaim');
+$helperFile = sys_get_temp_dir().'/wm-helper-'.getmypid();
+check('recognises a helper built from the current template', function () use ($helperFile) {
+    file_put_contents($helperFile, (string) file_get_contents(__DIR__.'/bin/worktree-apply.template'));
+    chmod($helperFile, 0755);
+    assertSame(true, wm_helper_can_reclaim($helperFile));
+});
+check('refuses a helper installed before reclaim existed', function () use ($helperFile) {
+    file_put_contents($helperFile, "#!/bin/bash\ncp \"\$STAGED\" \"\$TARGET\"\n");
+    chmod($helperFile, 0755);
+    assertSame(false, wm_helper_can_reclaim($helperFile));
+});
+check('refuses a helper from the first reclaim version, which handed over every file', function () use ($helperFile) {
+    file_put_contents($helperFile, "#!/bin/bash\ncase \"\${1:-}\" in\n    reclaim) reclaim \"\${2:-}\"; exit \$? ;;\nesac\n");
+    chmod($helperFile, 0755);
+    assertSame(false, wm_helper_can_reclaim($helperFile));
+});
+check('refuses a helper that is not installed', fn () => assertSame(false, wm_helper_can_reclaim($helperFile.'-missing')));
+@unlink($helperFile);
+
+/*
+ * The root half of reclaim, run unprivileged: the template is rendered as
+ * install.sh renders it, with chown swapped for echo, so each test sees what
+ * root would hand over without anything changing owner. The test user plays
+ * the web server's account and "nobody" the app's user.
+ */
+group('worktree-apply reclaim');
+$reclaimRoot = (string) realpath(sys_get_temp_dir()).'/wm-reclaim-'.getmypid();
+$reclaimGit = 'git -c user.email=t@t -c user.name=t -C '.escapeshellarg($reclaimRoot);
+@mkdir($reclaimRoot);
+shell_exec("$reclaimGit init -q -b main && $reclaimGit commit -q --allow-empty -m init");
+foreach (['good', 'relative', 'locked'] as $branch) {
+    shell_exec("$reclaimGit worktree add -q $reclaimRoot/.worktrees/$branch -b $branch 2>&1");
+}
+@mkdir("$reclaimRoot/.worktrees/good/storage/cache/ab", 0777, true);
+file_put_contents("$reclaimRoot/.worktrees/good/storage/cache/ab/entry", 'x');
+@mkdir("$reclaimRoot/outside");
+symlink("$reclaimRoot/outside", "$reclaimRoot/.worktrees/good/storage/link");
+// The layout git writes with worktree.useRelativePaths.
+file_put_contents("$reclaimRoot/.worktrees/relative/.git", "gitdir: ../../.git/worktrees/relative\n");
+file_put_contents("$reclaimRoot/.git/worktrees/relative/gitdir", "../../../.worktrees/relative/.git\n");
+$me = (string) (posix_getpwuid(posix_geteuid())['name'] ?? '');
+$reclaim = function (string $path, string $webUsers = '', string $sudoUser = 'nobody', string $sudoUid = '65534') use ($reclaimRoot, $me): string {
+    $script = strtr((string) file_get_contents(__DIR__.'/bin/worktree-apply.template'), [
+        '@@STAGED_CONF@@' => "$reclaimRoot/staged",
+        '@@MANAGED_CONF@@' => "$reclaimRoot/managed",
+        '@@BACKUP_DIR@@' => "$reclaimRoot/backups",
+        '@@APACHECTL@@' => '/bin/false',
+        '@@REPO_ROOT@@' => $reclaimRoot,
+        '@@WORKTREE_ROOT@@' => "$reclaimRoot/.worktrees",
+        '@@WEB_USERS@@' => $webUsers === '' ? $me : $webUsers,
+        '-execdir chown ' => '-execdir echo chown ',
+    ]);
+    file_put_contents("$reclaimRoot/helper", $script);
+    chmod("$reclaimRoot/helper", 0755);
+
+    return (string) shell_exec(sprintf(
+        'cd / && env -i SUDO_USER=%s SUDO_UID=%s %s reclaim %s 2>&1',
+        escapeshellarg($sudoUser), escapeshellarg($sudoUid), escapeshellarg("$reclaimRoot/helper"), escapeshellarg($path)
+    ));
+};
+
+check('hands over only the web user\'s folders, never files or what a symlink points at', function () use ($reclaim, $reclaimRoot, $me) {
+    $output = $reclaim("$reclaimRoot/.worktrees/good");
+    assertContains('RECLAIMED OK', $output);
+    assertContains("chown -h --from=$me -- nobody ./storage", $output);
+    assertContains("chown -h --from=$me -- nobody ./ab", $output);
+    assertSame(false, str_contains($output, 'entry'), 'a file was handed over');
+    assertSame(false, str_contains($output, './link') || str_contains($output, 'outside'), 'a symlink was followed');
+});
+check('accepts a worktree git registered with relative paths', function () use ($reclaim, $reclaimRoot) {
+    assertContains('RECLAIMED OK', $reclaim("$reclaimRoot/.worktrees/relative"));
+});
+check('refuses paths that are not a worktree inside the worktree folder', function () use ($reclaim, $reclaimRoot) {
+    @mkdir("$reclaimRoot/.worktrees/plain");
+    @mkdir("$reclaimRoot/.worktrees/linked");
+    @symlink("$reclaimRoot/.worktrees/good/.git", "$reclaimRoot/.worktrees/linked/.git");
+    @mkdir("$reclaimRoot/.worktrees/stray");
+    file_put_contents("$reclaimRoot/.worktrees/stray/.git", "gitdir: /etc\n");
+
+    foreach ([
+        '/etc' => 'is not inside',
+        "$reclaimRoot" => 'is not inside',
+        "$reclaimRoot/.worktrees" => 'is not inside',
+        "$reclaimRoot/.worktrees/good/../.." => 'is not inside',
+        "$reclaimRoot/.worktrees/missing" => 'not found',
+        "$reclaimRoot/.worktrees/plain" => 'is not a git worktree',
+        "$reclaimRoot/.worktrees/linked" => 'is not a git worktree',
+        "$reclaimRoot/.worktrees/stray" => 'is not a worktree of',
+    ] as $path => $error) {
+        $output = $reclaim($path);
+        assertContains($error, $output);
+        assertSame(false, str_contains($output, 'chown') || str_contains($output, 'RECLAIMED'), "$path was reclaimed");
+    }
+});
+check('refuses a caller that is not the app\'s user through sudo', function () use ($reclaim, $reclaimRoot) {
+    assertContains('must be run through sudo', $reclaim("$reclaimRoot/.worktrees/good", '', 'root', '0'));
+    assertContains('must be run through sudo', $reclaim("$reclaimRoot/.worktrees/good", '', '', ''));
+});
+check('refuses when the app\'s user is listed as a web user', function () use ($reclaim, $reclaimRoot) {
+    assertContains('listed as a web server account', $reclaim("$reclaimRoot/.worktrees/good", 'www-data nobody'));
+});
+
+group('wm_git_remove_refusal');
+check('lets a clean worktree go', fn () => assertSame(null, wm_git_remove_refusal($reclaimRoot, "$reclaimRoot/.worktrees/relative", false)));
+check('refuses uncommitted files the way git does, unless forced', function () use ($reclaimRoot) {
+    $refusal = (string) wm_git_remove_refusal($reclaimRoot, "$reclaimRoot/.worktrees/good", false);
+    assertSame(true, wm_remove_needs_force($refusal), $refusal);
+    assertSame(null, wm_git_remove_refusal($reclaimRoot, "$reclaimRoot/.worktrees/good", true));
+});
+check('refuses a locked worktree even when forced', function () use ($reclaimRoot, $reclaimGit) {
+    shell_exec("$reclaimGit worktree lock $reclaimRoot/.worktrees/locked");
+    $refusal = (string) wm_git_remove_refusal($reclaimRoot, "$reclaimRoot/.worktrees/locked", true);
+    assertContains('locked', $refusal);
+    assertSame(false, wm_remove_needs_force($refusal));
+});
+shell_exec('rm -rf '.escapeshellarg($reclaimRoot));
+
 group('wm_path_served');
 check('matches a DocumentRoot inside the worktree', fn () => assertSame(true, wm_path_served('/srv/wt/a', ['/srv/wt/a/public'])));
 check('matches the worktree itself', fn () => assertSame(true, wm_path_served('/srv/wt/a/', ['/srv/wt/a'])));

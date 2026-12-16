@@ -61,6 +61,33 @@ eval "$(sudo -u "$RUN_AS_USER" php "$APP_DIR/bin/dump-config.php")" \
 : "${WM_HELPER_PATH:?helper_path not resolved}"
 : "${WM_PORT_START:?port_start not resolved}"
 : "${WM_PORT_END:?port_end not resolved}"
+: "${WM_REPO_ROOT:?repo_root not resolved}"
+: "${WM_WORKTREE_DIR:?worktree_dir not resolved}"
+
+WORKTREE_ROOT="${WM_WORKTREE_DIR#/}"
+WORKTREE_ROOT="${WM_REPO_ROOT%/}/${WORKTREE_ROOT%/}"
+
+# Accounts whose folders reclaim may hand over: the web_users setting plus the
+# User Apache runs as. Only accounts that exist, and never root or an account
+# granted sudo here, since reclaim gives their folders away.
+APACHE_USER="$("$WM_APACHECTL" -t -D DUMP_RUN_CFG 2>/dev/null | sed -n 's/^User: name="\([^"]*\)".*/\1/p')"
+WEB_USERS=""
+for u in ${WM_WEB_USERS//,/ } $APACHE_USER; do
+    case " $WEB_USERS " in *" $u "*) continue ;; esac
+    uid="$(id -u -- "$u" 2>/dev/null)" || continue
+    [ "$uid" != 0 ] || { echo "    skipping web user $u: it is root" >&2; continue; }
+    case ",$GRANT_USERS,$RUN_AS_USER," in *",$u,"*) die "web user $u is also the app's user; remove it from web_users" ;; esac
+    WEB_USERS="${WEB_USERS:+$WEB_USERS }$u"
+done
+
+# These values are written into a script root runs, inside double quotes, and
+# through sed. Refuse anything that could break out instead of escaping it.
+for value in "$WM_STAGED_CONF" "$WM_MANAGED_CONF" "$WM_BACKUP_DIR" "$WM_APACHECTL" \
+    "$WM_REPO_ROOT" "$WORKTREE_ROOT" "$WM_HELPER_PATH" "$WEB_USERS"; do
+    case "$value" in
+        *[!A-Za-z0-9._/+@:,\ -]*) die "refusing to write this value into a root script: $value" ;;
+    esac
+done
 
 echo "Configuration"
 echo "  apachectl     $WM_APACHECTL"
@@ -69,6 +96,7 @@ echo "  main conf     ${WM_MAIN_CONF:-(none)}"
 echo "  helper        $WM_HELPER_PATH"
 echo "  ports         $WM_PORT_START-$WM_PORT_END"
 echo "  sudo users    $GRANT_USERS"
+echo "  web users     ${WEB_USERS:-(none, so Remove cannot reclaim folders)}"
 echo
 
 echo "==> Baking paths into the helper"
@@ -80,6 +108,9 @@ sed \
     -e "s|@@MANAGED_CONF@@|$WM_MANAGED_CONF|g" \
     -e "s|@@BACKUP_DIR@@|$WM_BACKUP_DIR|g" \
     -e "s|@@APACHECTL@@|$WM_APACHECTL|g" \
+    -e "s|@@REPO_ROOT@@|${WM_REPO_ROOT%/}|g" \
+    -e "s|@@WORKTREE_ROOT@@|$WORKTREE_ROOT|g" \
+    -e "s|@@WEB_USERS@@|$WEB_USERS|g" \
     "$TEMPLATE" > "$TMP_HELPER"
 
 grep -q '@@' "$TMP_HELPER" && die "unsubstituted placeholder left in helper"
@@ -91,8 +122,10 @@ install -o root -g root -m 0755 "$TMP_HELPER" "$WM_HELPER_PATH"
 echo "==> Granting NOPASSWD on $WM_HELPER_PATH to: $GRANT_USERS"
 SUDOERS="/etc/sudoers.d/worktree-manager"
 : > "$SUDOERS"
+# Exactly two command lines: Apply (no arguments) and reclaim with one path.
 for u in ${GRANT_USERS//,/ }; do
-    printf '%s ALL=(root) NOPASSWD: %s\n' "$u" "$WM_HELPER_PATH" >> "$SUDOERS"
+    printf '%s ALL=(root) NOPASSWD: %s ""\n' "$u" "$WM_HELPER_PATH" >> "$SUDOERS"
+    printf '%s ALL=(root) NOPASSWD: %s reclaim *\n' "$u" "$WM_HELPER_PATH" >> "$SUDOERS"
 done
 chmod 0440 "$SUDOERS"
 

@@ -1081,24 +1081,56 @@ switch (true) {
         }
 
         $real = (string) realpath($target);
-        $unremovable = wm_unremovable_dir($real);
-
-        if ($unremovable !== null) {
-            $user = wm_process_user();
-            wm_json(['errors' => [sprintf(
-                "%s cannot be deleted by '%s' (Apache probably created it), so git would remove only part of the worktree. Nothing was deleted. Take ownership first:  sudo chown -R %s %s",
-                $unremovable,
-                $user,
-                $user,
-                $real
-            )]], 422);
-        }
+        $force = ($input['force'] ?? false) === true;
 
         // Mark the worktree as being removed, so no request starts, swaps or
-        // re-adds its service while git deletes it, then let other requests run.
+        // re-adds its service while it is checked and deleted, then let other
+        // requests run: the checks below walk the whole tree.
         $state['removing'][$real] = time();
         wm_save_state($state);
         wm_lock_state(false);
+
+        $refuse = static function (array $payload) use ($config, $real): never {
+            wm_lock_state();
+            $state = wm_load_state($config);
+            unset($state['removing'][$real]);
+            wm_save_state($state);
+            wm_json($payload, 422);
+        };
+
+        $unremovable = wm_unremovable_dir($real);
+        $reclaimOutput = '';
+
+        // Folders the web server created belong to its account; the root helper
+        // hands them over. Only once git will go ahead: a remove it refuses must
+        // leave the worktree's ownership as it was.
+        if ($unremovable !== null && wm_helper_can_reclaim((string) $config['helper_path'])) {
+            $refusal = wm_git_remove_refusal((string) $config['repo_root'], $real, $force);
+
+            if ($refusal !== null) {
+                $refuse(['errors' => [$refusal], 'needs_force' => wm_remove_needs_force($refusal)]);
+            }
+
+            $output = [];
+            $exitCode = 0;
+            exec('sudo -n '.escapeshellarg((string) $config['helper_path']).' reclaim '.escapeshellarg($real).' 2>&1', $output, $exitCode);
+            $reclaimOutput = $exitCode === 0
+                ? sprintf('Its folders owned by the web server were taken over, but this one belongs to another account. Take ownership:  sudo chown -R %s %s', wm_process_user(), $real)
+                : 'Taking ownership failed: '.trim(implode("\n", $output));
+            $unremovable = wm_unremovable_dir($real);
+        }
+
+        if ($unremovable !== null) {
+            $user = wm_process_user();
+            $refuse(['errors' => [sprintf(
+                "%s cannot be deleted by '%s' (Apache probably created it), so git would remove only part of the worktree. Nothing was deleted. %s",
+                $unremovable,
+                $user,
+                $reclaimOutput !== ''
+                    ? $reclaimOutput
+                    : sprintf('To let Remove fix this itself, run once:  sudo %s/install.sh  — or take ownership now:  sudo chown -R %s %s', $config['app_dir'], $user, $real)
+            )]]);
+        }
 
         $sizeKib = (int) trim((string) @shell_exec('du -sk '.escapeshellarg($real).' 2>/dev/null | cut -f1'));
 
@@ -1107,7 +1139,7 @@ switch (true) {
         // LC_ALL=C keeps git's refusal in English, which wm_remove_needs_force matches.
         exec(
             'LC_ALL=C git -C '.escapeshellarg((string) $config['repo_root']).' worktree remove '
-                .(($input['force'] ?? false) === true ? '--force ' : '')
+                .($force ? '--force ' : '')
                 .escapeshellarg($real).' 2>&1',
             $output,
             $exitCode

@@ -42,6 +42,14 @@ function wm_default_config(): array
         'worktree_dir' => '.worktrees',
 
         /*
+         * Accounts, comma-separated, whose folders inside a worktree Remove may
+         * take over through the root helper, so it can delete files they
+         * created. install.sh adds the User Apache runs as and bakes the list
+         * into the helper; rerun it after changing this.
+         */
+        'web_users' => 'www-data,daemon,apache,http',
+
+        /*
          * Directories a fresh worktree needs but git will not bring across,
          * because the project ignores them outright. Laravel's defaults; set to
          * an empty array for a project that needs none.
@@ -1057,6 +1065,54 @@ function wm_unremovable_dir(string $path): ?string
     ));
 
     return $found === '' ? null : $found;
+}
+
+/**
+ * Why `git worktree remove` would refuse this worktree, in git's words, or null
+ * when it would go ahead.
+ *
+ * Remove asks this before handing the web server's folders over, so a remove
+ * that git then refuses never leaves the worktree's ownership changed. It
+ * mirrors git's own checks: a locked worktree, and without force, modified or
+ * untracked files.
+ */
+function wm_git_remove_refusal(string $repoRoot, string $path, bool $force): ?string
+{
+    $list = (string) @shell_exec('git -c safe.directory='.escapeshellarg($repoRoot).' -C '.escapeshellarg($repoRoot).' worktree list --porcelain 2>/dev/null');
+
+    foreach (preg_split('/\n\s*\n/', $list) ?: [] as $block) {
+        if (in_array('worktree '.$path, explode("\n", $block), true) && preg_match('/^locked\b/m', $block) === 1) {
+            return sprintf("cannot remove a locked working tree. Unlock it first:  git worktree unlock %s", $path);
+        }
+    }
+
+    if ($force) {
+        return null;
+    }
+
+    $output = [];
+    $exitCode = 0;
+    exec('git -c safe.directory='.escapeshellarg($path).' -C '.escapeshellarg($path).' status --porcelain --ignore-submodules=none 2>/dev/null', $output, $exitCode);
+
+    if ($exitCode !== 0) {
+        return sprintf("git could not read the status of %s, so it was left as it is.", $path);
+    }
+
+    return $output === [] ? null : sprintf("fatal: '%s' contains modified or untracked files, use --force to delete it", $path);
+}
+
+/**
+ * True when the installed helper understands `reclaim`.
+ *
+ * A helper installed before reclaim existed ignores its arguments and runs a
+ * full Apply, so it must never be called with them. Protocol 1 handed over
+ * every file in the worktree, so only protocol 2 is used.
+ */
+function wm_helper_can_reclaim(string $helperPath): bool
+{
+    return is_file($helperPath)
+        && is_executable($helperPath)
+        && str_contains((string) @file_get_contents($helperPath), "\n# reclaim-protocol: 2\n");
 }
 
 /**
